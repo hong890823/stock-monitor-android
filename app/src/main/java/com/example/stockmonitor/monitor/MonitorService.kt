@@ -17,6 +17,9 @@ import com.example.stockmonitor.core.RiskExitReview
 import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.analysis.DayPnl
 import com.example.stockmonitor.analysis.DeepLossPolicy
+import com.example.stockmonitor.analysis.DisciplinePolicy
+import com.example.stockmonitor.analysis.EtfFlowPolicy
+import com.example.stockmonitor.analysis.EtfFlowTracker
 import com.example.stockmonitor.analysis.BoxRangePolicy
 import com.example.stockmonitor.analysis.BreakoutRiskEvidence
 import com.example.stockmonitor.analysis.BreakoutRiskPolicy
@@ -682,6 +685,7 @@ class MonitorService : Service() {
         autoDailyReview(calendar)
     }
 
+            refreshEtfFlow()
     /**
      * 自选股与持仓股共用 35/25/20/20 的技术综合评分。长历史每只每天只取一次，
      * 结论缓存落盘，行情轮询本身不反复请求几百根 K 线。
@@ -906,6 +910,29 @@ class MonitorService : Service() {
         if (held.isEmpty()) return
         val now = System.currentTimeMillis()
         if (marketFundFlowNotifyDay != today) {
+    /**
+     * ETF 资金证据（只读证据层，不动评分）：宽基 ETF 的成交额/溢价率/份额申赎方向。
+     * 单独失败时保留上一次证据，不影响资金环境与提醒；份额日史落盘（Store.etfShareHistory），
+     * 重启后仍能算「较上个交易日」的申赎方向。
+     */
+    private fun refreshEtfFlow() {
+        val fetched = runCatching {
+            Http.retry(retries = 2, delayMs = 1_000, label = "ETF资金证据", isValid = { it.isNotEmpty() }) {
+                com.example.stockmonitor.core.EtfFlowClient.fetch()
+            }
+        }.getOrElse {
+            Log.w(TAG, "ETF资金证据暂不可用：${Errors.friendly(it)}")
+            return
+        }
+        if (!etfHistoryLoaded) {
+            etfFlowTracker.load(store.etfShareHistory)
+            etfHistoryLoaded = true
+        }
+        val changes = etfFlowTracker.record(fetched)
+        store.etfShareHistory = etfFlowTracker.snapshot()
+        Repo.etfFlowEvidence = EtfFlowPolicy.evidenceText(fetched, changes)
+    }
+
             marketFundFlowNotifyDay = today
             marketFundFlowNotifyCount = 0
             marketFundFlowLastNotifyAtMs = 0L
@@ -936,6 +963,11 @@ class MonitorService : Service() {
         marketFundFlowNotifyCount += 1
         marketFundFlowLastNotifyAtMs = now
     }
+            // ETF 资金证据（只读）：份额申赎方向帮着区分「托底」与「反弹出货」。
+            Repo.etfFlowEvidence?.takeIf { it.isNotBlank() }?.let {
+                append('\n')
+                append(it)
+            }
 
     /**
      * 各持仓所属归类的「龙头」名单：拉一次板块成分股，按当日成交额取前 [SectorLeaders.SIZE] 名，
@@ -5493,6 +5525,7 @@ class MonitorService : Service() {
                 }
                     val ma10 = bars.takeLast(10).map { it.close }.average()
                     val atr =
+                    etfEvidence = Repo.etfFlowEvidence,
                         if (bars.isNotEmpty()) {
                             Indicators
                                 .atr(bars.map { it.high }, bars.map { it.low }, bars.map { it.close })

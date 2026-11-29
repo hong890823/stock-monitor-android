@@ -577,6 +577,8 @@ object PortfolioAnalysis {
         swingPlan: SwingPlan? = null,
         /** 分歧期状态（模块 A/B）：非空且非 NONE 时在操作建议里追加矩阵提示。 */
         divergence: DivergenceCycleState? = null,
+        /** ETF 资金证据行（只读证据层）；并入「市场环境」一行，保持四块结构。 */
+        etfEvidence: String? = null,
     ): List<String> {
         val lines = mutableListOf<String>()
         // 算一次复用：头行在 ① 前展示，后三行在 ④ 后展示；overallAdvice 的正文不再内嵌
@@ -620,6 +622,7 @@ object PortfolioAnalysis {
                 append("大盘${market.regime.label}")
                 market.changePct?.takeIf { it.isFinite() }?.let { append("（沪指 ${DayPnl.pct(it)}）") }
             }
+            etfEvidence?.takeIf { it.isNotBlank() }?.let { append("；$it") }
         }
         lines.add(envLine)
 
@@ -1043,6 +1046,8 @@ object PortfolioAnalysis {
         expectedPositionCount: Int = results.count { it.quantity.isFinite() && it.quantity > 0 },
         /** 分析失败的持仓名称（可选），用于报告点名披露缺口。 */
         analysisFailures: List<String> = emptyList(),
+        /** ETF 资金证据行（只读证据层）；追加到「今日要点」的市场环境行。 */
+        etfEvidence: String? = null,
     ): String {
         val allowBuy = results.none { it.quantity > 0 && priorityDecision(it).order <= 3 }
         val effectiveSwing = swingPlan?.copy(rows = swingPlan.rows.map { row ->
@@ -1064,7 +1069,7 @@ object PortfolioAnalysis {
             .forEach { lines.add("· $it") }
         lines.add("")
         lines.add("📌 今日要点")
-        brief(results, dayPnl, market, effectiveSwing, divergence)
+        brief(results, dayPnl, market, effectiveSwing, divergence, etfEvidence)
             .filterNot { it.startsWith("持仓整体操作建议：") }.forEach { lines.add("· $it") }
         effectiveSwing?.let {
             it.capitalIssue?.let { issue -> lines.add("资金检查：$issue") }

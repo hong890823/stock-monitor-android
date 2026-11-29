@@ -90,6 +90,14 @@ class Store(
             prefs.edit().putString(KEY_POSITION_ALLOCATIONS, PositionAllocationJson.encode(sanitized)).apply()
         }
 
+    /** ETF 份额日史（EtfFlowTracker 落盘）：供「份额较上个交易日」对比，重启不丢基线。 */
+    var etfShareHistory: Map<String, List<EtfSharePoint>>
+        get() = runCatching { EtfFlowJson.decode(prefs.getString(KEY_ETF_SHARE_HISTORY, null)) }
+            .getOrDefault(emptyMap())
+        set(value) {
+            prefs.edit().putString(KEY_ETF_SHARE_HISTORY, EtfFlowJson.encode(value)).apply()
+        }
+
     /** 盘中补仓窗口的当天状态；损坏时由调用方暂停机会链路，不自动清空重建。 */
     var intradayAdditionStates: Map<String, IntradayAdditionState>
         get() = IntradayAdditionJson.decode(prefs.getString(KEY_INTRADAY_ADDITION_STATES, null))
@@ -796,6 +804,7 @@ class Store(
         private const val KEY_WATCHLIST = "watchlist"
         private const val KEY_PORTFOLIO = "portfolio"
         private const val KEY_POSITION_ALLOCATIONS = "position_allocations"
+        private const val KEY_ETF_SHARE_HISTORY = "etf_share_history"
         private const val KEY_INTRADAY_ADDITION_STATES = "intraday_addition_states"
         private const val KEY_INDICATOR_STATE = "indicator_state"
         private const val KEY_PORTFOLIO_SLOT = "portfolio_slot"

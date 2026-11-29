@@ -209,6 +209,13 @@ object Repo {
     var marketFundFlow: MarketFundFlowState? = null
 
     /**
+     * ETF 资金证据行（EtfFlowPolicy.evidenceText 的产物）：宽基 ETF 成交额/溢价率/份额申赎方向，
+     * 只读证据层——只进文案，不参与评分与信号。
+     */
+    @Volatile
+    var etfFlowEvidence: String? = null
+
+    /**
      * 各归类的「龙头」集合（`{"BK0438": SectorLeaders(...)}`），做 T 降级只认它们。
      * 强弱（封板 / 炸板守住高位线）由 `LeaderStrengthTracker` 每轮行情实时判，这里只存谁是龙头。
      */

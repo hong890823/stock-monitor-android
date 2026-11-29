@@ -440,6 +440,7 @@ object HoldingAnalyzer {
                         indexQuote = indexQuote,
                         analyzedAt = TimeUtils.nowText(),
                         market = market,
+                        etfEvidence = Repo.etfFlowEvidence,
                         sectorContexts = Repo.sectorContexts,
                         strongContinuationEvents = Repo.strongContinuationEvents.filter { it.date == today },
                         // 近两日重大利好一节的原料；复盘循环里已对缺缓存/过期持仓同步等补拉完成。

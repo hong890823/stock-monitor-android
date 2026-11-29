@@ -78,6 +78,8 @@ object DailyReview {
          *
          */
         val market: MarketState? = null,
+        /** ETF 资金证据行（只读证据层）；并入组合体检的市场环境段。 */
+        val etfEvidence: String? = null,
         /** 各持仓的板块上下文；用来出「板块塌陷」风险点与个股的板块行。 */
         val sectorContexts: Map<String, SectorContext> = emptyMap(),
         /** 当日强势环境下暂缓做T的盘中记录。 */
@@ -675,6 +677,10 @@ object DailyReview {
         val market = inputs.market
         if (market != null) {
             lines.add("市场环境：${market.regime.label}——${market.reason}。")
+            lines.add("")
+        }
+        inputs.etfEvidence?.takeIf { it.isNotBlank() }?.let {
+            lines.add(it)
             lines.add("")
         }
 
