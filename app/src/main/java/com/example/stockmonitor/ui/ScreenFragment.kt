@@ -45,6 +45,17 @@ import java.util.Locale
  */
 class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
     private val strongRankingCache = mutableMapOf<String, StrongSectorRankingPolicy.Result>()
+    private var strongRankingCachedAtMs = 0L
+
+    /** 排名缓存有效期：板块强弱盘中演进，缓存只扛住重建风暴，不扛一整天。 */
+    private val STRONG_RANKING_TTL_MS = 5 * 60_000L
+
+    /** 整页重建的最小间隔：15 秒 tick 与扫描进度的突发通知合并成一拍。 */
+    private val RENDER_MIN_INTERVAL_MS = 500L
+    private var lastRenderAtMs = 0L
+
+    /** 服务恢复落盘扫描结果前的解码缓存，避免每次渲染重复解 JSON。 */
+    private var cachedScreenResult: com.example.stockmonitor.core.ScreenResult? = null
     private val store by lazy { Store(requireContext().applicationContext) }
     private var renderPending = false
     private var selectionScrolling = false
@@ -85,7 +96,8 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
         val price: String,
         val changePct: Double,
         val summary: CharSequence,
-        val details: List<UiKit.DetailRow>,
+        /** 明细懒算：只在所在分页真正建行时构建——renderNow 会对全池建行数据，这是首屏空白主因之一。 */
+        val detailsProvider: () -> List<UiKit.DetailRow>,
         /** null 表示这行不属于候选池，沿用通用选股列表的板块综合排序。 */
         val observationCandidate: ObservationCandidate? = null,
         /** 仅由真实 TechnicalTrendSnapshot 填入；缺失时不允许用资格分回退。 */
@@ -421,9 +433,9 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                     emptyList()
                 }
                 val rankedDetails = if (markerParts.isEmpty()) {
-                    item.details + rankingDetails + mainlineDetails
+                    item.detailsProvider() + rankingDetails + mainlineDetails
                 } else {
-                    item.details + rankingDetails + mainlineDetails + UiKit.DetailRow("板块标记", markerText)
+                    item.detailsProvider() + rankingDetails + mainlineDetails + UiKit.DetailRow("板块标记", markerText)
                 }
                 val row = UiKit.expandableQuoteRow(
                     context = context,
@@ -595,9 +607,22 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
     }
 
     private fun renderNow(): Unit = rebuild { container ->
-        strongRankingCache.clear()
+        lastRenderAtMs = System.currentTimeMillis()
+        // 排名缓存按时间窗失效（板块强弱盘中会变）；此前每帧清缓存全量重算，是重建成本大头之一。
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - strongRankingCachedAtMs > STRONG_RANKING_TTL_MS) {
+            strongRankingCache.clear()
+            strongRankingCachedAtMs = nowMs
+        }
         val context = requireContext()
-        val result = Repo.screenResult
+        // 监控服务把落盘结果恢复进 Repo 前 screenResult 是空的：先用本地落盘兜底（解码缓存一次），
+        // 免得首屏先出空扫描卡、服务恢复后再整页重建一次，内容闪两回。
+        val result = Repo.screenResult.takeIf {
+            it.strict.isNotEmpty() || it.relaxed.isNotEmpty() || it.fiveOneThree.isNotEmpty() || it.trend.isNotEmpty()
+        } ?: cachedScreenResult
+            ?: com.example.stockmonitor.analysis.ScreenResultRestore.fromRaw(store.lastScreenResult)
+                ?.also { cachedScreenResult = it }
+            ?: Repo.screenResult
         // 观察池落盘在本地：监控服务没跑时内存里的 Repo 是空的，页面上不能因此看不见已保存的池子。
         val observationPool = Repo.observationPool.ifEmpty { store.observationPool.toList() }
         // 当日已实际提醒过的股票：在持续观察池里标记并置顶，避免发过提醒却要翻好几页才能找到。
@@ -1009,7 +1034,8 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                     observationCandidate = item,
                     weeklyTrendLabel = item.weeklyTrendLabel ?: "数据不足",
                     monthlyTrendLabel = item.monthlyTrendLabel ?: "数据不足",
-                    details = listOf(
+                    detailsProvider = {
+                        listOf(
                         UiKit.DetailRow("状态", statusLabel),
                         if (alertedToday) {
                             UiKit.DetailRow("今日提醒", "今天已实际发送过提醒，已置顶到本组首行")
@@ -1032,7 +1058,8 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                         },
                         alertRow,
                         UiKit.DetailRow("状态变化", stateChanges),
-                    ).filterNotNull(),
+                    ).filterNotNull()
+                    },
                 )
             }
             fun addStatusGroup(
@@ -1089,6 +1116,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                     alertedCodes = alertedCodes,
                 )
             }
+            lazyBody {
             addStatusGroup(
                 title = "✅ 可参与候选（${buyItems.size}只）",
                 description = "强度最高：已经确认买点；仍需核对仓位、止损和A股交易约束。",
@@ -1131,6 +1159,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                 pageKey = "observation:status:risk",
                 titleColor = R.color.risk_alert,
             )
+            }
             val priority = SelectionCardPriority.poolCardPriority(
                 buyCount = buyItems.size,
                 nearCount = nearItems.size,
@@ -1207,6 +1236,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                     UiKit.color(context, R.color.text_secondary),
                 )
             }
+            lazyBody {
             byDay.forEach { (day, dayRecords) ->
                 addDivider()
                 addText("$day（${dayRecords.size}只）", 13f, UiKit.color(context, R.color.risk_watch))
@@ -1287,6 +1317,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                     )
                 }
             }
+            }
             val priority = SelectionCardPriority.reclaimCardPriority(visibleRecords.size)
             if (priority.visible) stockCards.add(priority to view)
         }
@@ -1341,7 +1372,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                                 hit.code, hit.rsi, hit.k, hit.d, hit.dif,
                             ),
                         ),
-                        details = screenDetails(hit),
+                        detailsProvider = { screenDetails(hit) },
                         technicalScore = hit.technicalScore,
                         weeklyTrendLabel = hit.weeklyTrendLabel,
                         monthlyTrendLabel = hit.monthlyTrendLabel,
@@ -1380,7 +1411,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                                 hit.code, hit.relaxedScore, tags.joinToString(" | "),
                             ),
                         ),
-                        details = screenDetails(hit),
+                        detailsProvider = { screenDetails(hit) },
                         technicalScore = hit.technicalScore,
                         weeklyTrendLabel = hit.weeklyTrendLabel,
                         monthlyTrendLabel = hit.monthlyTrendLabel,
@@ -1449,7 +1480,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                         price = String.format(Locale.CHINA, "%.2f", hit.price),
                         changePct = Double.NaN,
                         summary = fiveOneThreeNote(context, hit),
-                        details = fiveOneThreeDetails(hit),
+                        detailsProvider = { fiveOneThreeDetails(hit) },
                         technicalScore = hit.technicalScore,
                         weeklyTrendLabel = hit.weeklyTrendLabel,
                         monthlyTrendLabel = hit.monthlyTrendLabel,
@@ -1476,7 +1507,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                         price = String.format(Locale.CHINA, "%.2f", hit.price),
                         changePct = hit.changePct,
                         summary = trendNote(context, hit),
-                        details = trendDetails(hit),
+                        detailsProvider = { trendDetails(hit) },
                         technicalScore = hit.technicalScore,
                         weeklyTrendLabel = hit.weeklyTrendLabel,
                         monthlyTrendLabel = hit.monthlyTrendLabel,
@@ -1535,7 +1566,22 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
             renderNow()
             return
         }
+        // 首帧占位：内容为空时先铺骨架屏（仿卡片+行结构、轻脉冲），
+        // 别让用户对着纯白屏等整页构建跑完。
+        if (content?.childCount == 0) {
+            content?.addView(UiKit.skeleton(target.context))
+        }
+        // 突发通知（15 秒 tick 多次、扫描每 20 只股一次）按最小间隔合并成一拍，
+        // 免得整页重建一帧接一帧；滚动停顿 160ms 触发的重建也并进下一拍。
         renderPending = true
+        val wait = RENDER_MIN_INTERVAL_MS - (System.currentTimeMillis() - lastRenderAtMs)
+        if (wait > 0) {
+            view?.postDelayed({
+                renderPending = false
+                if (isAdded) render()
+            }, wait)
+            return
+        }
         view?.post {
             renderPending = false
             if (!selectionScrolling && isAdded && view?.isShown == true) renderNow() else markRenderDirty()

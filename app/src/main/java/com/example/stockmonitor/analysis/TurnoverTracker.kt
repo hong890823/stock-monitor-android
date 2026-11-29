@@ -46,12 +46,17 @@ class TurnoverTracker(private val store: Store) {
      *
      * @param today 当前两市累计成交额（元）
      * @param previousCurve 外部取到的昨日两市合计曲线，可为 null
+     * @param final 收盘结算采样：跳过 15 分钟槽位限制，落在 [TurnoverCurve.CLOSE_MINUTE] 之上，
+     *   让全天历史（[fullDayHistoryYi]）认它为全天值。盘中 15:00 槽位 tick 缺失时，
+     *   若没有这条路径，全天额会永远停在 14:45 的累计上。
      */
-    fun sample(today: Double, calendar: Calendar, previousCurve: TurnoverCurve?): Snapshot? {
-        if (TradingCalendar.turnoverSlotMinute(calendar) == null) return null
+    fun sample(today: Double, calendar: Calendar, previousCurve: TurnoverCurve?, final: Boolean = false): Snapshot? {
+        if (!final && TradingCalendar.turnoverSlotMinute(calendar) == null) return null
         if (today <= 0) return null
 
-        val sampleMinute = TimeUtils.minuteOfDay(calendar)
+        val sampleMinute =
+            if (final) maxOf(TimeUtils.minuteOfDay(calendar), TurnoverCurve.CLOSE_MINUTE)
+            else TimeUtils.minuteOfDay(calendar)
         val todayDate = TimeUtils.todayText()
         record(todayDate, sampleMinute, today)
 

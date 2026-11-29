@@ -11,6 +11,7 @@ import com.example.stockmonitor.R
 import com.example.stockmonitor.analysis.FundFlowDisplayPolicy
 import com.example.stockmonitor.analysis.MarketSummary
 import com.example.stockmonitor.analysis.TimeUtils
+import com.example.stockmonitor.analysis.TradingCalendar
 import com.example.stockmonitor.analysis.LimitReport
 import com.example.stockmonitor.analysis.PriceContext
 import com.example.stockmonitor.analysis.TechnicalTrendSnapshot
@@ -80,14 +81,19 @@ class MarketFragment : BaseFragment(R.layout.fragment_scroll) {
                     UiKit.color(context, R.color.text_secondary),
                 )
             }
-            // 成交额整块统一用最近一次 15 分钟采样的值，保证标题、总额、对比口径一致。
+            // 成交额优先用最新行情合计：收盘值含上证 15:35 的终值修订，且 15:00 采样槽位
+            // tick 缺失时不会像采样那样永远停在 14:45 的累计上；采样只作兑底与同比口径。
             val snapshot = Repo.turnoverSnapshot
-            val displayTurnover = snapshot?.today ?: Repo.turnoverToday
+            val fromQuotes = Repo.turnoverToday > 0
+            val displayTurnover = if (fromQuotes) Repo.turnoverToday else snapshot?.today ?: 0.0
             if (displayTurnover > 0) {
                 val notes = mutableListOf<String>()
-                snapshot?.let { notes.add("${it.sampledAt} 采样") }
+                notes.add(if (fromQuotes) "行情实时合计" else "${snapshot?.sampledAt} 采样")
                 val predicted = snapshot?.predictedFullDay
-                if (predicted != null && predicted > 0 && snapshot.sampleMinute < 900) {
+                // 全天预估只在交易时段内提示；收盘后（含结算采样 ≥15:00）不再展示预估。
+                if (predicted != null && predicted > 0 && snapshot.sampleMinute < 900 &&
+                    TradingCalendar.turnoverSlotMinute(TimeUtils.nowCalendar()) != null
+                ) {
                     notes.add(String.format(Locale.CHINA, "全天预估约 %,.0f亿", predicted / 1e8))
                 }
                 addKeyValue(
@@ -95,15 +101,31 @@ class MarketFragment : BaseFragment(R.layout.fragment_scroll) {
                     String.format(Locale.CHINA, "%,.0f亿", displayTurnover / 1e8),
                     note = notes.takeIf { it.isNotEmpty() }?.joinToString(" · "),
                 )
-                val sampled = snapshot?.today ?: 0.0
-                val previous = snapshot?.previousSameTime
-                if (previous != null && previous > 0 && sampled > 0) {
-                    val delta = sampled - previous
-                    addKeyValue(
-                        "较昨日同期（${snapshot.sampledAt}）",
-                        String.format(Locale.CHINA, "%+,.0f亿 (%+.1f%%)", delta / 1e8, delta / previous * 100),
-                        UiKit.changeColor(context, delta),
-                    )
+                // 结算态比「昨日全日」：基准用带全天守卫的 previousFullDay（昨日盘中截断时
+                // 诚实报无法比较，不拿半日值充全日）；今日基准与上方「两市总成交」同口径。
+                val snap = snapshot
+                if (snap != null) {
+                    val settled = snap.sampleMinute >= 900
+                    val current = if (settled) displayTurnover else snap.today
+                    val previous = if (settled) snap.previousFullDay else snap.previousSameTime
+                    if (previous != null && previous > 0 && current > 0) {
+                        val delta = current - previous
+                        addKeyValue(
+                            if (settled) "较昨日全日" else "较昨日同期（${snap.sampledAt}）",
+                            String.format(Locale.CHINA, "%+,.0f亿 (%+.1f%%)", delta / 1e8, delta / previous * 100),
+                            UiKit.changeColor(context, delta),
+                        )
+                    } else {
+                        addKeyValue(
+                            if (settled) "较昨日全日" else "较昨日同期",
+                            "暂无数据",
+                            note = if (settled) {
+                                "昨日未记到收盘（采样截断或缺失），无法比较全天额"
+                            } else {
+                                "已开始按 15 分钟记录，明天起可对比"
+                            },
+                        )
+                    }
                 } else {
                     addKeyValue("较昨日同期", "暂无数据", note = "已开始按 15 分钟记录，明天起可对比")
                 }

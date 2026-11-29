@@ -3,8 +3,10 @@ package com.example.stockmonitor.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.View
@@ -275,6 +277,77 @@ object UiKit {
         setPadding(0, dp(context, 18), 0, dp(context, 18))
     }
 
+    /**
+     * 首屏骨架屏：仿「卡片 + 行」结构的灰色占位条，轻脉冲动画，
+     * 比一行「加载中」更接近内容即将到来的形态。
+     * 卡数按屏幕高度自适应，铺满视口（宁可多一档，下沿裁掉也比留白好看）。
+     * 真实内容由整页重建替换（removeAllViews 后动画随视图脱离窗口自动停）。
+     */
+    fun skeleton(context: Context, rowsPerCard: Int = 3): View {
+        // 单卡估算高度（dp）：上下内边距 24 + 标题条 20 + 行组（每组两条约 40）+ 卡间距 10。
+        val approxCardDp = 54 + rowsPerCard * 40
+        val screenDp = context.resources.displayMetrics.let { it.heightPixels / it.density }
+        val cardCount = kotlin.math.ceil(screenDp / approxCardDp).toInt().coerceIn(3, 8)
+        val animated = mutableListOf<View>()
+        fun barRow(vararg weights: Float): LinearLayout {
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            weights.forEach { weight ->
+                val bar = View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(context, 12), weight).apply {
+                        marginEnd = dp(context, 8)
+                        bottomMargin = dp(context, 8)
+                    }
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 6).toFloat()
+                        setColor(Color.argb(28, 127, 132, 141))
+                    }
+                }
+                animated.add(bar)
+                row.addView(bar)
+            }
+            return row
+        }
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        repeat(cardCount) {
+            root.addView(
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 14).toFloat()
+                        setColor(color(context, R.color.card_bg))
+                        setStroke(dp(context, 1), color(context, R.color.card_stroke))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(context, 10) }
+                    addView(barRow(0.45f, 0.2f))
+                    repeat(rowsPerCard) {
+                        addView(barRow(0.35f, 0.25f))
+                        addView(barRow(0.85f))
+                    }
+                },
+            )
+        }
+        fun pulse(view: View) {
+            view.animate().alpha(0.45f).setDuration(750).withEndAction {
+                if (!view.isAttachedToWindow) return@withEndAction
+                view.animate().alpha(1f).setDuration(750).withEndAction {
+                    if (view.isAttachedToWindow) pulse(view)
+                }.start()
+            }.start()
+        }
+        animated.forEach(::pulse)
+        return root
+    }
+
     fun card(
         context: Context,
         title: String? = null,
@@ -328,6 +401,26 @@ object UiKit {
             orientation = LinearLayout.VERTICAL
         }
         private var secondaryActionView: TextView? = null
+        private var pendingBodyBuilder: (Card.() -> Unit)? = null
+
+        /**
+         * 折叠卡按需构建：内容构建函数推迟到首次展开才执行；当前已展开则立即执行。
+         * 折叠卡此前每次渲染都全量构建内容，是首屏空白与整页重建成本的来源之一。
+         */
+        fun lazyBody(builder: Card.() -> Unit) {
+            if (body.visibility == View.VISIBLE) {
+                builder()
+            } else {
+                ensureBodyBuilt()
+                pendingBodyBuilder = builder
+            }
+        }
+
+        private fun ensureBodyBuilt() {
+            val builder = pendingBodyBuilder ?: return
+            pendingBodyBuilder = null
+            builder()
+        }
 
         init {
             view.addView(inner)
@@ -400,6 +493,7 @@ object UiKit {
                     updateExpansion()
                     header.setOnClickListener {
                         expanded = !expanded
+                        if (expanded) ensureBodyBuilt()
                         updateExpansion()
                         onExpansionChanged?.invoke(expanded)
                     }

@@ -60,6 +60,26 @@ class MarketSummaryBriefTest {
         assertTrue(intraday.joinToString().contains("较昨日同期（10:30）"))
     }
 
+    @Test
+    fun turnoverLinesRefuseToCompareWhenYesterdayCurveTruncated() {
+        // 昨日曲线盘中截断（previousFullDay 为 null，全天守卫不过）：
+        // 结算态不得拿 floor 查到的半日值（previousSameTime）充「昨日全日」，差额会虚增。
+        val text = MarketSummary.turnoverLines(
+            today = 1.9e12,
+            snapshot = TurnoverTracker.Snapshot(
+                sampledAt = "15:35",
+                sampleMinute = 935,
+                today = 1.9e12,
+                previousSameTime = 1.4e12,
+                previousFullDay = null,
+                predictedFullDay = null,
+                source = TurnoverTracker.Source.LOCAL,
+            ),
+        ).joinToString()
+        assertTrue(text.contains("无法比较全天额"))
+        assertFalse(text.contains("较昨日全日"))
+    }
+
     private fun inputs(
         rising: Int = 20,
         falling: Int = 30,

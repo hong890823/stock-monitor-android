@@ -546,13 +546,15 @@ object MarketSummary {
             lines.add("昨日同期数据暂缺，已开始记录，明天起可对比")
             return lines
         }
-        val sampled = snap.today
-        val previous = snap.previousSameTime
+        // 结算态（≥15:00）比「昨日全日」：基准必须用带全天守卫的 previousFullDay——
+        // previousSameTime 是 floor 查采样，昨日若在盘中截断（末条 14:45），会把半日值
+        // 当全日参与比较，差额虚增昨日尾盘那一段。今日基准同用入参合计，与「两市总成交」同口径。
+        val settled = snap.sampleMinute >= 900
+        val sampled = if (settled) today else snap.today
+        val previous = if (settled) snap.previousFullDay else snap.previousSameTime
         if (previous != null && previous > 0 && sampled > 0) {
             val delta = sampled - previous
-            // 收盘后当日就是全日数，「昨日同期 15:00」即昨日全日——盘后改口径，
-            // 别让人以为在拿半日比半日。
-            val compareLabel = if (snap.sampleMinute >= 900) "较昨日全日" else "较昨日同期（${snap.sampledAt}）"
+            val compareLabel = if (settled) "较昨日全日" else "较昨日同期（${snap.sampledAt}）"
             lines.add(
                 String.format(
                     Locale.CHINA, "%s %+,.0f亿（%+.1f%%）",
@@ -560,7 +562,13 @@ object MarketSummary {
                 )
             )
         } else {
-            lines.add("昨日同期数据暂缺，已开始记录，明天起可对比")
+            lines.add(
+                if (settled) {
+                    "昨日未记到收盘（采样截断或缺失），无法比较全天额"
+                } else {
+                    "昨日同期数据暂缺，已开始记录，明天起可对比"
+                },
+            )
         }
 
         val predicted = snap.predictedFullDay

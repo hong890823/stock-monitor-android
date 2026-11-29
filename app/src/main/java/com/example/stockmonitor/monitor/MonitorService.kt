@@ -296,6 +296,9 @@ class MonitorService : Service() {
     private var turnoverCurve: TurnoverCurve? = null
     private var lastTurnoverSlot: Int = -1
     private var lastTurnoverDay: String? = null
+
+    /** 当日是否已做收盘结算采样（15:00 后的终值采样）；修订走高时会再刷。 */
+    private var turnoverFinalSampled = false
     private val previousPrices = mutableMapOf<String, Double>()
     private val stockDropAlertLevels = mutableMapOf<String, StockDropLevel>()
     private val stockDropAlertLastAt = mutableMapOf<String, Long>()
@@ -424,36 +427,9 @@ class MonitorService : Service() {
                 Repo.screenPatternAt = cached.patternAt
                 Repo.screenPatternAtMs = cached.patternAtMs
             }
-            Repo.screenResult =
-                when {
-                    keepIndicator && keepPattern -> {
-                        cached.result.copy(
-                            trend = TrendScreenSelection.select(cached.result.trend),
-                            relaxed = RelaxedScreenSelection.select(cached.result.relaxed),
-                        )
-                    }
-
-                    keepIndicator -> {
-                        ScreenResult(
-                            cached.result.strict,
-                            RelaxedScreenSelection.select(cached.result.relaxed),
-                        )
-                    }
-
-                    keepPattern -> {
-                        ScreenResult(
-                            emptyList(),
-                            emptyList(),
-                            cached.result.fiveOneThree,
-                            cached.result.fiveOneThreeStats,
-                            TrendScreenSelection.select(cached.result.trend),
-                        )
-                    }
-
-                    else -> {
-                        ScreenResult(emptyList(), emptyList())
-                    }
-                }
+            // 恢复口径（保质期分组回填 + 筛选）收拢在 ScreenResultRestore：选股页首屏兜底同用一份。
+            Repo.screenResult = com.example.stockmonitor.analysis.ScreenResultRestore
+                .result(cached, keepIndicator, keepPattern)
         }
         // 先用落盘的概念板块榜垫上，避免服务刚起来时卡片显示“暂无数据”，等首轮刷新再覆盖。
         Repo.concepts = store.conceptBoards
@@ -1597,7 +1573,13 @@ class MonitorService : Service() {
         if (cache.quotes.isEmpty()) return
         Repo.quotes = cache.quotes
         Repo.lastUpdateAt = cache.savedAt
-        val total = TURNOVER_CODES.sumOf { cache.quotes[it]?.turnover ?: 0.0 }
+        // 两个指数都在才合计：缓存里缺任一码（上次拉取恰好缺半边）时宁可不显示，
+        // 也不给半市总额——与 refreshTurnover 的缺码守卫同口径。
+        val total = if (TURNOVER_CODES.any { cache.quotes[it] == null }) {
+            0.0
+        } else {
+            TURNOVER_CODES.sumOf { cache.quotes[it]?.turnover ?: 0.0 }
+        }
         if (total > 0) Repo.turnoverToday = total
         // 「较昨日同期」按快照里的交易日期从落盘采样重建：周末重启时墙钟是周六、
         // 采样挂在周五名下，不能拿「今天」去查。
@@ -3448,15 +3430,32 @@ class MonitorService : Service() {
         calendar: Calendar,
     ) {
         if (TURNOVER_CODES.any { quotes[it] == null }) return
+        val today = TimeUtils.todayText()
+        // 跨日混算守卫（同 macOS 版口径）：任一指数行情不是今天的就不合计——
+        // 免得把上一交易日全天额记成「今天累计」，预估全部失真。
+        if (TURNOVER_CODES.any { quotes[it]?.quoteDate?.take(10) != today }) return
         val total = TURNOVER_CODES.sumOf { quotes[it]?.turnover ?: 0.0 }
         if (total <= 0) return
         Repo.turnoverToday = total
 
-        val slotMinute = TradingCalendar.turnoverSlotMinute(calendar) ?: return
-        val today = TimeUtils.todayText()
         if (lastTurnoverDay != today) {
             lastTurnoverDay = today
             lastTurnoverSlot = -1
+            turnoverFinalSampled = false
+        }
+        val slotMinute = TradingCalendar.turnoverSlotMinute(calendar)
+        if (slotMinute == null) {
+            // 收盘结算：15:00 后槽位停发，但上证常到 15:35 才修订终值——
+            // 用最新行情合计补采「收盘结算值」（落在 15:00 之上，全天历史认它为全天额），
+            // 终值修订走高时再刷。此前全天值只靠 15:00 那一分钟的 tick，缺失就永远停在 14:45。
+            if (!turnoverFinalSampled || total > (Repo.turnoverSnapshot?.today ?: 0.0)) {
+                val finalSnapshot = turnoverTracker?.sample(total, calendar, previousCurve(today), final = true)
+                if (finalSnapshot != null) {
+                    Repo.turnoverSnapshot = finalSnapshot
+                    turnoverFinalSampled = true
+                }
+            }
+            return
         }
         // 曲线每天只需成功取到一次，取不到就每个 15 秒 tick 重试，
         // 免得一次瞬时失败让「昨日同期」空等 15 分钟。
