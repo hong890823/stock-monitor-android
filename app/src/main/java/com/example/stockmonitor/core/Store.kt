@@ -56,7 +56,7 @@ class Store(
     var portfolio: Portfolio
         // 读档时就折算旧版钉死值，这样后续 copy 改持仓会带着固定修正值浮动。
         get() = cachedJson(KEY_PORTFOLIO) {
-            parsePortfolio(it).materializeCapitalCorrection()
+            PortfolioJson.decode(it).materializeCapitalCorrection()
         }
         set(value) {
             val sanitized =
@@ -72,7 +72,7 @@ class Store(
                             .takeIf { it.isFinite() } ?: 0.0,
                 )
             cacheJson(KEY_PORTFOLIO, sanitized)
-            prefs.edit().putString(KEY_PORTFOLIO, toPortfolioJson(sanitized).toString()).apply()
+            prefs.edit().putString(KEY_PORTFOLIO, PortfolioJson.encode(sanitized).toString()).apply()
         }
 
     /** 每只股票的分仓配置独立落盘；实时底仓/滚动仓/风险观察仓由当前持仓数量派生。 */
@@ -780,71 +780,6 @@ class Store(
             )
         }
         return array
-    }
-
-    private fun parsePortfolio(raw: String?): Portfolio {
-        val fallback = Portfolio()
-        if (raw.isNullOrBlank()) return fallback
-        return runCatching {
-            val json = JSONObject(raw)
-            val positions = mutableListOf<Position>()
-            val array = json.optJSONArray("positions") ?: JSONArray()
-            for (i in 0 until array.length()) {
-                val item = array.getJSONObject(i)
-                val code = item.optString("code")
-                if (code.isBlank()) continue
-                positions.add(
-                    Position(
-                        code = code,
-                        name = item.optString("name", code),
-                        quantity = item.optDouble("quantity", 0.0),
-                        cost = item.optDouble("cost", 0.0),
-                    ),
-                )
-            }
-            // 新档带 available_capital_delta，此时忽略旧版钉死字段，免得被误当成新的校正。
-            val hasDelta = json.has("available_capital_delta")
-            Portfolio(
-                totalCapital = json.optDouble("total_capital", 0.0),
-                availableCapital = if (hasDelta) 0.0 else json.optDouble("available_capital", 0.0),
-                initialEntryPct = json.optDouble("initial_entry_pct", 5.0),
-                maxPositionPct = json.optDouble("max_position_pct", 20.0),
-                positions = positions,
-                availableCapitalOverride =
-                    if (hasDelta) {
-                        null
-                    } else if (json.has("available_capital_override")) {
-                        json.optDouble("available_capital_override").takeIf { it.isFinite() && it >= 0 }
-                    } else {
-                        null
-                    },
-                availableCapitalDelta = if (hasDelta) json.optDouble("available_capital_delta", 0.0) else 0.0,
-            )
-        }.getOrElse {
-            android.util.Log.w("Store", "持仓解析失败，返回空组合（原数据未覆盖）", it)
-            fallback
-        }
-    }
-
-    private fun toPortfolioJson(portfolio: Portfolio): JSONObject {
-        val positions = JSONArray()
-        portfolio.positions.forEach { position ->
-            positions.put(
-                JSONObject()
-                    .put("code", position.code)
-                    .put("name", position.name)
-                    .put("quantity", position.quantity)
-                    .put("cost", position.cost),
-            )
-        }
-        return JSONObject()
-            .put("total_capital", portfolio.totalCapital)
-            // available_capital 只为兼容 macOS 版显示当前现金；取值以 available_capital_delta 为准。
-            .put("available_capital", portfolio.resolvedAvailableCapital())
-            .put("available_capital_delta", portfolio.availableCapitalDelta)
-            .put("initial_entry_pct", portfolio.initialEntryPct)
-            .put("max_position_pct", portfolio.maxPositionPct)
-            .put("positions", positions)
     }
 
     private fun defaultWatchlist(): MutableList<WatchItem> =

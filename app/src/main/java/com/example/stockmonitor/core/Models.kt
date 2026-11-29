@@ -61,12 +61,23 @@ data class WatchItem(
     var showInBar: Boolean,
 )
 
+/** 持仓的持有意图：短线/中线的默认纪律止损线与提示口径分档。 */
+enum class HoldingStyle(val label: String) {
+    SHORT("短线"),
+    MID("中线"),
+}
+
 /** 持仓项。 */
 data class Position(
     val code: String,
     val name: String,
     val quantity: Double,
     val cost: Double,
+    /** 用户纪律止损价（元）；null = 未设置。与 [stopLossPct] 同设时价格优先。 */
+    val stopLossPrice: Double? = null,
+    /** 用户最大亏损百分比（负数，如 -5.0）；null = 未设置。 */
+    val stopLossPct: Double? = null,
+    val holdingStyle: HoldingStyle = HoldingStyle.MID,
 )
 
 enum class HoldingSyncStatus {
@@ -250,6 +261,29 @@ fun Portfolio.withCapitalCorrection(value: Double?): Portfolio {
 fun Portfolio.updatePosition(code: String, quantity: Double, cost: Double): Portfolio = copy(
     positions = positions.map { position ->
         if (position.code == code) position.copy(quantity = quantity, cost = cost) else position
+    }.toMutableList(),
+)
+
+/**
+ * 纪律止损配置的独立改写点：记录交易（TradeLots）只动数量/成本，
+ * 止损与持有风格只能从持仓编辑入口改，两条路径互不牵连。
+ */
+fun Portfolio.updateStopConfig(
+    code: String,
+    stopLossPrice: Double?,
+    stopLossPct: Double?,
+    holdingStyle: HoldingStyle,
+): Portfolio = copy(
+    positions = positions.map { position ->
+        if (position.code == code) {
+            position.copy(
+                stopLossPrice = stopLossPrice,
+                stopLossPct = stopLossPct,
+                holdingStyle = holdingStyle,
+            )
+        } else {
+            position
+        }
     }.toMutableList(),
 )
 

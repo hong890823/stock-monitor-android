@@ -1,6 +1,19 @@
 package com.example.stockmonitor.analysis
 
+import com.example.stockmonitor.core.DayBar
 import kotlin.math.max
+
+/** 高位横盘的时间衰减档：只作用于高位等待分支（低位久盘是筑底常态，不在此列）。 */
+enum class StallAging {
+    /** 横盘未达提示线。 */
+    NONE,
+
+    /** ≥5 日未创新高：变盘临近，止损宜收紧到平台下沿。 */
+    NEAR,
+
+    /** ≥8 日未创新高：久盘不攻，降档——减1/3锁定，止损收紧，破位即走。 */
+    DOWN,
+}
 
 enum class HighPositionPhase(val label: String) {
     NONE("非高位区间"),
@@ -31,6 +44,8 @@ data class HighPositionEvidence(
     val sectorHealthy: Boolean?,
     val dualTimeframeAllowed: Boolean,
     val trend: TrendAssessment,
+    /** 横盘计时（[HighPositionPolicy.stallDays]）：距上次向上突破的连续未创新高日数；创阶段新高清零。 */
+    val stallDays: Int = 0,
 )
 
 data class HighPositionDecision(
@@ -40,6 +55,10 @@ data class HighPositionDecision(
     val allowSecondWaveEntry: Boolean,
     val allowHoldBase: Boolean,
     val riskPriority: Boolean,
+    val stallDays: Int = 0,
+    val stallAging: StallAging = StallAging.NONE,
+    /** 久盘降档时的止损收紧目标（平台下沿）；未降档为 null。 */
+    val stallStopPrice: Double? = null,
 )
 
 object HighPositionPolicy {
@@ -49,6 +68,65 @@ object HighPositionPolicy {
     private const val REBOUND_VOLUME_RATIO = 1.1
     private const val PULLBACK_VOLUME_RATIO = 0.8
     private const val MAX_RANGE_WIDTH_PCT = 5.0
+
+    /** 横盘提示线：≥5 日未创新高提示「变盘临近」（费氏窗口）。 */
+    private const val STALL_NEAR_DAYS = 5
+
+    /** 横盘降档线：≥8 日未创新高按「久盘不攻」降档（费氏两档，用户批准口径）。 */
+    private const val STALL_DOWN_DAYS = 8
+
+    /**
+     * 横盘计时：距上次向上突破（盘中高点 ≥ 前 60 日高点 ×[BREAKOUT_BUFFER_PCT]）的连续未创新高
+     * 交易日数；创阶段新高清零，当日冲高即时清零。**只在高位分支有意义**——低位久盘是筑底常态，
+     * 由 [evaluate] 的高位门控排除，不在这里做位置判断。
+     */
+    fun stallDays(bars: List<DayBar>): Int {
+        var stall = 0
+        for (i in bars.indices) {
+            val priorHigh = bars.subList(max(0, i - 60), i).maxOfOrNull { it.high } ?: continue
+            if (bars[i].high >= priorHigh * (1.0 + BREAKOUT_BUFFER_PCT / 100.0)) {
+                stall = 0
+            } else {
+                stall += 1
+            }
+        }
+        return stall
+    }
+
+    /**
+     * 久盘降档后处理：只改话术与档位标记，不动 allowBuy/allowHoldBase——
+     * 久盘不攻不是卖出事实，是「纪律收紧 + 变盘临近」信号；破位仍走既有破位链。
+     */
+    private fun withStallAging(
+        decision: HighPositionDecision,
+        evidence: HighPositionEvidence,
+    ): HighPositionDecision {
+        val days = evidence.stallDays
+        if (days < STALL_NEAR_DAYS) return decision
+        val platformLow = minOf(evidence.recentLows.minOrNull() ?: evidence.support, evidence.support)
+        val aging = if (days >= STALL_DOWN_DAYS) StallAging.DOWN else StallAging.NEAR
+        val stopText = String.format(java.util.Locale.CHINA, "%.2f", platformLow)
+        val note = when (aging) {
+            StallAging.DOWN ->
+                "；已横盘 $days 日未创新高，久盘不攻、变盘临近——按纪律减1/3锁定利润，" +
+                    "止损收紧到平台下沿 $stopText，破位即走"
+            else ->
+                "；已横盘 $days 日未创新高，变盘临近，止损宜收紧到平台下沿 $stopText"
+        }
+        return decision.copy(
+            reason = decision.reason + note,
+            stallDays = days,
+            stallAging = aging,
+            stallStopPrice = platformLow,
+        )
+    }
+
+    /** 久盘降档的盘中提醒文案（高位不享受比例原则缓释，直接给纪律动作）。 */
+    fun stallAlertText(name: String, decision: HighPositionDecision): String {
+        val stop = decision.stallStopPrice?.let { String.format(java.util.Locale.CHINA, "%.2f", it) } ?: "平台下沿"
+        return "$name 高位横盘 ${decision.stallDays} 日未创新高，久盘不攻、变盘临近：按纪律减1/3锁定利润，" +
+            "止损收紧到平台下沿 $stop，破位即走。卖出受T+1、跌停及流动性限制，不保证成交。"
+    }
 
     fun evaluate(evidence: HighPositionEvidence): HighPositionDecision {
         if (!valid(evidence)) {
@@ -119,13 +197,16 @@ object HighPositionPolicy {
             evidence.recentLows.last() > evidence.recentLows.first()
         val consolidation = stableRange && contractedPullback && higherLows
         if (!consolidation) {
-            return decision(
-                phase = HighPositionPhase.EXTENDED_WATCH,
-                reason = "处于高位区间，但整理质量不足，不视为二波结构",
-                allowBuy = false,
-                allowSecondWaveEntry = false,
-                allowHoldBase = false,
-                riskPriority = false,
+            return withStallAging(
+                decision(
+                    phase = HighPositionPhase.EXTENDED_WATCH,
+                    reason = "处于高位区间，但整理质量不足，不视为二波结构",
+                    allowBuy = false,
+                    allowSecondWaveEntry = false,
+                    allowHoldBase = false,
+                    riskPriority = false,
+                ),
+                evidence,
             )
         }
         val closesRising = evidence.recentCloses.size >= 2 &&
@@ -134,25 +215,28 @@ object HighPositionPolicy {
             closesRising &&
             evidence.marketHealthy &&
             trendCanEnter
-        return if (candidate) {
-            decision(
-                phase = HighPositionPhase.SECOND_WAVE_CANDIDATE,
-                reason = "高位缩量整理后出现量能配合的抬高低点，等待突破确认" + sectorHealthNote(evidence),
-                allowBuy = false,
-                allowSecondWaveEntry = false,
-                allowHoldBase = true,
-                riskPriority = false,
-            )
-        } else {
-            decision(
-                phase = HighPositionPhase.CONSOLIDATION,
-                reason = "高位回踩缩量且低点抬高，先保留底仓等待突破" + sectorHealthNote(evidence),
-                allowBuy = false,
-                allowSecondWaveEntry = false,
-                allowHoldBase = true,
-                riskPriority = false,
-            )
-        }
+        return withStallAging(
+            if (candidate) {
+                decision(
+                    phase = HighPositionPhase.SECOND_WAVE_CANDIDATE,
+                    reason = "高位缩量整理后出现量能配合的抬高低点，等待突破确认" + sectorHealthNote(evidence),
+                    allowBuy = false,
+                    allowSecondWaveEntry = false,
+                    allowHoldBase = true,
+                    riskPriority = false,
+                )
+            } else {
+                decision(
+                    phase = HighPositionPhase.CONSOLIDATION,
+                    reason = "高位回踩缩量且低点抬高，先保留底仓等待突破" + sectorHealthNote(evidence),
+                    allowBuy = false,
+                    allowSecondWaveEntry = false,
+                    allowHoldBase = true,
+                    riskPriority = false,
+                )
+            },
+            evidence,
+        )
     }
 
     fun evaluateIntraday(

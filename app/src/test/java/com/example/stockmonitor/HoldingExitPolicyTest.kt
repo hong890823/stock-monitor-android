@@ -175,4 +175,35 @@ class HoldingExitPolicyTest {
         assertEquals(HoldingExitStage.REDUCE,
             HoldingExitPolicy.evaluate(input.copy(price = 19.3, atrPct = 4.0, trendWeak = true, confirmed = true))?.stage)
     }
+
+    @Test fun slowBleedCyclesEscalateActionText() {
+        // 当日破位→收复 ≥3 次：任何档位的应对文案都追加磨损升级，不再鼓励继续观望
+        val watch = HoldingExitPolicy.evaluate(input.copy(breakRecoverCycles = 3))!!
+        assertEquals(HoldingExitStage.WATCH, watch.stage)
+        assertTrue(watch.action.contains("磨损明显"))
+        val reduce = HoldingExitPolicy.evaluate(input.copy(breakRecoverCycles = 4, confirmed = true))!!
+        assertEquals(HoldingExitStage.REDUCE, reduce.stage)
+        assertTrue(reduce.action.contains("反复破位回升 4 次"))
+    }
+
+    @Test fun noSlowBleedNoteWhenCyclesLow() {
+        val below = HoldingExitPolicy.evaluate(input.copy(breakRecoverCycles = 2))!!
+        assertFalse(below.action.contains("磨损"))
+        val none = HoldingExitPolicy.evaluate(input.copy(breakRecoverCycles = 0))!!
+        assertFalse(none.action.contains("磨损"))
+    }
+
+    @Test fun userStopFieldsDoNotChangeStage() {
+        // 用户纪律止损走 DisciplinePolicy 独立提醒，绝不干预结构破位档位判定
+        val withStop = input.copy(
+            userStopPrice = 18.0,
+            userStopPct = -5.0,
+            holdingStyle = com.example.stockmonitor.core.HoldingStyle.SHORT,
+        )
+        assertEquals(HoldingExitPolicy.evaluate(input)?.stage, HoldingExitPolicy.evaluate(withStop)?.stage)
+        assertEquals(
+            HoldingExitPolicy.evaluate(input.copy(confirmed = true))?.stage,
+            HoldingExitPolicy.evaluate(withStop.copy(confirmed = true))?.stage,
+        )
+    }
 }

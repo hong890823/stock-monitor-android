@@ -36,9 +36,11 @@ import com.example.stockmonitor.core.WatchItem
 import com.example.stockmonitor.core.availableCapitalIsManual
 import com.example.stockmonitor.core.withCapitalCorrection
 import com.example.stockmonitor.core.HoldingSyncStatus
+import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.core.resolvedAvailableCapital
 import com.example.stockmonitor.core.syncHoldingInput
 import com.example.stockmonitor.core.updatePosition
+import com.example.stockmonitor.core.updateStopConfig
 import com.example.stockmonitor.monitor.Notifier
 import com.example.stockmonitor.monitor.Repo
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -64,6 +66,8 @@ object Dialogs {
         val value: String = "",
         val numeric: Boolean = false,
         val decimal: Boolean = true,
+        /** 数字键盘允许负号（如「最大亏损%」填 -5）；不开启时负数只能靠语义换算。 */
+        val signed: Boolean = false,
         /**
          * 判断题的选项。非空时这一项渲染成一组单选框，点一下就行，不用手打；
          * [value] 是要预选的选项，不在列表里（或留空）就选第一项。
@@ -116,7 +120,8 @@ object Dialogs {
                     UiKit.styleInput(this)
                     if (field.numeric) {
                         inputType = InputType.TYPE_CLASS_NUMBER or
-                            (if (field.decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0)
+                            (if (field.decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) or
+                            (if (field.signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
                     }
                 }
                 val openDatePicker: (() -> Unit)? = if (field.datePicker) {
@@ -780,6 +785,23 @@ object Dialogs {
     }
 
     /** 追加监控股票，已在列表中的会跳过。 */
+    /**
+     * 纪律止损三字段解析（表单里紧跟在数量/成本/日期之后）：
+     * 留空 = 未设置；止损价须 > 0；最大亏损%须 < 0（正数按未设处理，见边界口径）；风格二选一。
+     */
+    private fun parseStopConfig(values: List<String>, startIndex: Int): Triple<Double?, Double?, HoldingStyle> {
+        val price = values.getOrElse(startIndex) { "" }.trim().toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it > 0 }
+        val pct = values.getOrElse(startIndex + 1) { "" }.trim().toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it < 0 }
+        val style = if (values.getOrElse(startIndex + 2) { "中线" }.trim() == "短线") {
+            HoldingStyle.SHORT
+        } else {
+            HoldingStyle.MID
+        }
+        return Triple(price, pct, style)
+    }
+
     fun addPosition(scope: CoroutineScope, context: Context, onSaved: () -> Unit) {
         searchStock(scope, context) { code, name ->
             val store = Store(context)
@@ -792,16 +814,21 @@ object Dialogs {
                 context,
                 "添加 $name",
                 "数量填 0 表示只观察、不计算持仓成本。数量大于 0 时按「买入日期」记 T+1 批次；" +
-                    "补记之前买的股票请把日期改成实际买入日，否则会被当成今天买入、当天受 T+1 锁定。",
+                    "补记之前买的股票请把日期改成实际买入日，否则会被当成今天买入、当天受 T+1 锁定。" +
+                    "止损价 / 最大亏损% 是买入纪律线，跌破会提醒（留空=不设）。",
                 listOf(
                     Field("持仓数量（股）", "0", numeric = true),
                     Field("持仓成本（元）", "0", numeric = true),
                     Field("买入日期", TimeUtils.todayText(), datePicker = true),
+                    Field("纪律止损价（元，留空=不设）", numeric = true),
+                    Field("最大亏损%（负数如 -5，留空=不设）", numeric = true, signed = true),
+                    Field("持有风格", HoldingStyle.MID.label, choices = listOf("短线", "中线")),
                 ),
             ) { values ->
                 val quantity = values.getOrElse(0) { "0" }.toDoubleOrNull() ?: 0.0
                 val cost = values.getOrElse(1) { "0" }.toDoubleOrNull() ?: 0.0
                 val date = values.getOrElse(2) { "" }.trim()
+                val (stopLossPrice, stopLossPct, holdingStyle) = parseStopConfig(values, 3)
                 if (quantity < 0 || cost < 0 || !quantity.isFinite() || !cost.isFinite()) {
                     Toast.makeText(context, "数量和成本必须是大于等于 0 的数字", Toast.LENGTH_SHORT).show()
                     return@input
@@ -820,7 +847,12 @@ object Dialogs {
                     return@input
                 }
                 store.portfolio = portfolio.copy(
-                    positions = (portfolio.positions + Position(code, name, quantity, cost)).toMutableList()
+                    positions = (portfolio.positions + Position(
+                        code, name, quantity, cost,
+                        stopLossPrice = stopLossPrice,
+                        stopLossPct = stopLossPct,
+                        holdingStyle = holdingStyle,
+                    )).toMutableList()
                 )
                 // 重新加入一只曾经删除过监控的股票：先清掉该代码的旧批次。
                 // 否则 lots.sum > 新数量会让账本永久不一致，减仓/高位减仓/做T 通知被静默停掉。
@@ -914,16 +946,30 @@ object Dialogs {
                     context,
                     "编辑 ${target.name}",
                     "数量和成本都可以填 0；数量为 0 时仍会继续提醒买入信号。" +
-                        "数量增加时，新增部分按「加仓日期」记 T+1 批次。$residualNote",
+                        "数量增加时，新增部分按「加仓日期」记 T+1 批次。" +
+                        "止损价 / 最大亏损% 是买入纪律线，跌破会提醒（留空=不设）。$residualNote",
                     listOf(
                         Field("持仓数量（股）", formatNumber(target.quantity), numeric = true),
                         Field("持仓成本（元）", formatNumber(target.cost), numeric = true),
                         Field("加仓日期（数量增加时记批次）", TimeUtils.todayText(), datePicker = true),
+                        Field(
+                            "纪律止损价（元，留空=不设）",
+                            target.stopLossPrice?.let { formatNumber(it) } ?: "",
+                            numeric = true,
+                        ),
+                        Field(
+                            "最大亏损%（负数如 -5，留空=不设）",
+                            target.stopLossPct?.let { formatNumber(it) } ?: "",
+                            numeric = true,
+                            signed = true,
+                        ),
+                        Field("持有风格", target.holdingStyle.label, choices = listOf("短线", "中线")),
                     ),
                 ) { values ->
                     val quantity = values.getOrElse(0) { "0" }.toDoubleOrNull()
                     val cost = values.getOrElse(1) { "0" }.toDoubleOrNull()
                     val date = values.getOrElse(2) { "" }.trim()
+                    val (stopLossPrice, stopLossPct, holdingStyle) = parseStopConfig(values, 3)
                     if (quantity == null || cost == null || quantity < 0 || cost < 0) {
                         Toast.makeText(context, "数量和成本必须是大于等于 0 的数字", Toast.LENGTH_SHORT).show()
                         return@input
@@ -941,7 +987,10 @@ object Dialogs {
                         Toast.makeText(context, "加仓日期必须是不晚于今天的 yyyy-MM-dd", Toast.LENGTH_LONG).show()
                         return@input
                     }
-                    store.portfolio = portfolio.updatePosition(target.code, quantity, cost)
+                    // 数量/成本与纪律止损分属两条改写路径：记录交易只动前者，这里两个都更新。
+                    store.portfolio = portfolio
+                        .updatePosition(target.code, quantity, cost)
+                        .updateStopConfig(target.code, stopLossPrice, stopLossPct, holdingStyle)
                     store.tradeBook = TradeLotLedger.syncPositionEdit(
                         store.tradeBook, target.code, target.name, target.quantity, quantity, cost, date,
                     )

@@ -282,6 +282,7 @@ object StockAnalysis {
             sectorHealthy = null,
             dualTimeframeAllowed = false,
             trend = trendAssessment,
+            stallDays = HighPositionPolicy.stallDays(bars),
         )
         val highPosition = HighPositionPolicy.evaluate(highPositionEvidence)
         val impulse = ImpulseContext.from(close)

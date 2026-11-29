@@ -1,5 +1,6 @@
 package com.example.stockmonitor.analysis
 
+import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.core.Portfolio
 import com.example.stockmonitor.core.Position
 import com.example.stockmonitor.core.PositionAllocationConfig
@@ -72,6 +73,12 @@ data class PositionResult(
     val priorityBuyApproved: Boolean = false,
     val fiveDayNoNewLow: Boolean? = null,
     val closesBelowMa20: Int = 0,
+    /** 用户纪律止损配置（DisciplinePolicy 口径）；与结构破位链独立。 */
+    val userStopPrice: Double? = null,
+    val userStopPct: Double? = null,
+    val holdingStyle: HoldingStyle = HoldingStyle.MID,
+    /** 当日破位→收复循环次数（HoldingBreakTracker.cycleCount）。 */
+    val breakRecoverCycles: Int = 0,
 ) {
     val intradayScore: Int
         get() = score - fundFlowScoreDelta
@@ -115,6 +122,8 @@ object PortfolioAnalysis {
         holdingTContext: HoldingTContext? = null,
         holdingTObservation: HoldingTObservation? = null,
         eventCoil: EventCoil.Signal? = null,
+        /** 当日破位→收复循环次数（HoldingBreakTracker.cycleCount）；≥3 追加磨损升级文案。 */
+        breakRecoverCycles: Int = 0,
     ): PositionResult {
         val quantity = position.quantity
         val cost = position.cost
@@ -215,6 +224,10 @@ object PortfolioAnalysis {
             gapDown = live?.let { it.open.isFinite() && it.open > 0 && it.open < exitSupport * (1 - HoldingExitPolicy.BREAK_TOLERANCE) &&
                 it.prevClose.isFinite() && it.prevClose >= exitSupport } == true,
             positionPct = positionPct,
+            breakRecoverCycles = breakRecoverCycles,
+            userStopPrice = position.stopLossPrice,
+            userStopPct = position.stopLossPct,
+            holdingStyle = position.holdingStyle,
         )
         val exitDecision = HoldingExitPolicy.evaluate(exitInput)
         val notificationExitDecision = HoldingExitPolicy.evaluate(exitInput.copy(
@@ -374,6 +387,10 @@ object PortfolioAnalysis {
             relativeStrength = technical.relativeStrength,
             analyzedAt = TimeUtils.nowText(),
             fundamentalHealth = fundamentalHealth,
+            userStopPrice = position.stopLossPrice,
+            userStopPct = position.stopLossPct,
+            holdingStyle = position.holdingStyle,
+            breakRecoverCycles = breakRecoverCycles,
             changeNote = changeNoteOf(
                 prev = envContext.prev,
                 signal = signal,

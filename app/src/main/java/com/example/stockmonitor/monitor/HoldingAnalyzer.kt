@@ -144,6 +144,7 @@ object HoldingAnalyzer {
             holdingTContext = tContext,
             holdingTObservation = tObservation,
             eventCoil = eventCoil,
+            breakRecoverCycles = holdingBreakTracker.cycleCount(position.code),
         )
         val dailyMetrics = DailyRiskMetrics.fromBars(
             history,

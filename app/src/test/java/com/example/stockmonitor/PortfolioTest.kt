@@ -9,8 +9,10 @@ import com.example.stockmonitor.core.cashPosition
 import com.example.stockmonitor.core.materializeCapitalCorrection
 import com.example.stockmonitor.core.withCapitalCorrection
 import com.example.stockmonitor.core.HoldingSyncStatus
+import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.core.syncHoldingInput
 import com.example.stockmonitor.core.updatePosition
+import com.example.stockmonitor.core.updateStopConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,6 +39,46 @@ class PortfolioTest {
         assertEquals(0.0, edited!!.quantity, 0.0)
         assertEquals(0.0, edited.cost, 0.0)
         assertEquals(Position("sz000001", "平安银行", 500.0, 10.0), unchanged)
+    }
+
+    @Test
+    fun updateStopConfigChangesOnlyStopFields() {
+        val portfolio = Portfolio(
+            positions = mutableListOf(
+                Position("sh600000", "浦发银行", 1_000.0, 8.5),
+                Position("sz000001", "平安银行", 500.0, 10.0),
+            ),
+        )
+
+        val updated = portfolio.updateStopConfig("sh600000", 8.0, null, HoldingStyle.SHORT)
+
+        val edited = updated.positions.first { it.code == "sh600000" }
+        assertEquals(1_000.0, edited.quantity, 0.0)
+        assertEquals(8.5, edited.cost, 0.0)
+        assertEquals(8.0, edited.stopLossPrice!!, 0.001)
+        assertNull(edited.stopLossPct)
+        assertEquals(HoldingStyle.SHORT, edited.holdingStyle)
+        // 另一只不受影响
+        assertEquals(Position("sz000001", "平安银行", 500.0, 10.0), updated.positions.first { it.code == "sz000001" })
+    }
+
+    @Test
+    fun updateStopConfigPreservesOtherPositionsAndClearsWhenNull() {
+        val portfolio = Portfolio(
+            positions = mutableListOf(
+                Position(
+                    "sh600000", "浦发银行", 1_000.0, 8.5,
+                    stopLossPrice = 8.0, stopLossPct = -5.0, holdingStyle = HoldingStyle.SHORT,
+                ),
+            ),
+        )
+
+        // 清空止损配置：传 null 回到「未设」
+        val cleared = portfolio.updateStopConfig("sh600000", null, null, HoldingStyle.MID)
+        val position = cleared.positions.single()
+        assertNull(position.stopLossPrice)
+        assertNull(position.stopLossPct)
+        assertEquals(HoldingStyle.MID, position.holdingStyle)
     }
 
     @Test

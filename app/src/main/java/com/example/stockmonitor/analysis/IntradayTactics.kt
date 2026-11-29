@@ -284,6 +284,12 @@ object IntradayTactics {
          * 生产链路尚未回填真实已减未接流水时必须保持 0，接回只作观察，不能由预测卖出或总持仓推算。
          */
         val reentryCapacityQuantity: Double = 0.0,
+        /** 当日破位→收复循环次数（HoldingBreakTracker.cycleCount）；≥3 追加磨损升级文案。 */
+        val breakRecoverCycles: Int = 0,
+        /** 用户纪律止损配置；不参与结构档位判定，纪律线走 DisciplinePolicy 独立提醒。 */
+        val userStopPrice: Double? = null,
+        val userStopPct: Double? = null,
+        val holdingStyle: com.example.stockmonitor.core.HoldingStyle = com.example.stockmonitor.core.HoldingStyle.MID,
     ) {
         /** 大盘或板块任一塌陷。 */
         val collapse: Boolean
@@ -335,6 +341,10 @@ object IntradayTactics {
             } else {
                 null
             },
+            breakRecoverCycles = input.breakRecoverCycles,
+            userStopPrice = input.userStopPrice,
+            userStopPct = input.userStopPct,
+            holdingStyle = input.holdingStyle,
         ))
         if (exitDecision != null) return breakSupport(input, support, exitDecision)
         val normalDivergence = NormalDivergencePolicy.evaluateIntraday(

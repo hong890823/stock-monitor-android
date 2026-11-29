@@ -35,6 +35,15 @@ object HoldingExitPolicy {
         val holdingTObservation: HoldingTObservation? = null,
         /** 持仓市值占总资金的百分比；总资金没填时为 null，缓释不生效（行为同旧口径）。 */
         val positionPct: Double? = null,
+        /** 当日破位→收复循环次数（HoldingBreakTracker.cycleCount）；≥3 触发磨损升级文案。 */
+        val breakRecoverCycles: Int = 0,
+        /**
+         * 用户纪律止损配置：**不参与**结构破位档位判定（纪律线走 [DisciplinePolicy] 独立提醒），
+         * 放在这里只为让调用方一份 Input 传齐、并由测试固化「用户止损不改变档位」这一不变式。
+         */
+        val userStopPrice: Double? = null,
+        val userStopPct: Double? = null,
+        val holdingStyle: com.example.stockmonitor.core.HoldingStyle = com.example.stockmonitor.core.HoldingStyle.MID,
     )
 
     fun exitReference(support: Double, atrPct: Double?): Double = support *
@@ -94,7 +103,13 @@ object HoldingExitPolicy {
             HoldingExitStage.NOTICE -> "$evidence；但基本面未亮红灯、价格处低位、仓位也轻——去留按你的风险偏好决定，不强制卖出。" +
                 "若减，首次可评估减出约1/3可卖仓位；若留，盯${referenceText}，再失守且趋势转弱才按退出评估。"
         }
-        return HoldingExitDecision(stage, action + "卖出以实际可卖数量为准，受T+1、跌停及流动性限制，不保证成交。")
+        // 阴跌磨损升级：反复「破位→收复」比单次大跌慢，但同样磨本金；文案追加到任何档位之后。
+        val bleedNote = if (input.breakRecoverCycles >= DisciplinePolicy.BLEED_ESCALATION_CYCLES) {
+            "；当日已反复破位回升 ${input.breakRecoverCycles} 次，磨损明显，按纪律评估去留而非继续观望"
+        } else {
+            ""
+        }
+        return HoldingExitDecision(stage, action + bleedNote + "卖出以实际可卖数量为准，受T+1、跌停及流动性限制，不保证成交。")
     }
 
     private fun highWeakness(input: Input): String? {
@@ -123,8 +138,21 @@ class HoldingBreakTracker {
         var firstAt: Long, var lastAt: Long, var volume: Double, var confirmed: Boolean = false)
     private val episodes = mutableMapOf<String, Episode>()
 
-    @Synchronized fun clear() = episodes.clear()
-    @Synchronized fun retainCodes(codes: Set<String>) { episodes.keys.retainAll(codes) }
+    /** 当日「破位→收复」循环计数：慢刀子阴跌的磨损证据。独立于 episodes——收复后 episode 已删，次数仍要可读。 */
+    private val cycleCounts = mutableMapOf<String, Int>()
+
+    @Synchronized fun clear() {
+        episodes.clear()
+        cycleCounts.clear()
+    }
+
+    @Synchronized fun retainCodes(codes: Set<String>) {
+        episodes.keys.retainAll(codes)
+        cycleCounts.keys.retainAll(codes)
+    }
+
+    /** 当日已发生的破位→收复次数；无记录为 0。 */
+    @Synchronized fun cycleCount(code: String): Int = cycleCounts[code] ?: 0
 
     @Synchronized fun snapshot(code: String, quote: Quote, today: String, nowMs: Long): HoldingBreakObservation? {
         val episode = episodes[code] ?: return null
@@ -143,6 +171,10 @@ class HoldingBreakTracker {
         var episode = episodes[quote.code]?.takeIf { it.day == today }
         val anchor = episode?.support ?: support
         if (!anchor.isFinite() || anchor <= 0 || quote.price >= anchor) {
+            // 价格收回支撑上方 = 一轮「破位→收复」走完；只有真有过破位 episode 才计数。
+            if (episode != null) {
+                cycleCounts[quote.code] = (cycleCounts[quote.code] ?: 0) + 1
+            }
             episodes.remove(quote.code)
             return null
         }

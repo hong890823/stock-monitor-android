@@ -2,6 +2,7 @@ package com.example.stockmonitor.ui
 
 import com.example.stockmonitor.analysis.PortfolioAnalysis
 import com.example.stockmonitor.analysis.DeepLossPolicy
+import com.example.stockmonitor.analysis.DisciplinePolicy
 import com.example.stockmonitor.analysis.HoldingAdvicePolicy
 import com.example.stockmonitor.analysis.MarketFundFlowPolicy
 import com.example.stockmonitor.analysis.DailyAdvicePolicy
@@ -20,6 +21,7 @@ import com.example.stockmonitor.analysis.VolumePrice
 import com.example.stockmonitor.analysis.VolumePriceSignal
 import com.example.stockmonitor.core.LeaderStrengthTracker
 import com.example.stockmonitor.core.Position
+import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.core.Quote
 import com.example.stockmonitor.core.SectorLeaders
 import com.example.stockmonitor.core.Store
@@ -516,6 +518,33 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
      * 等待盘中分析时的详情：摘要行已有的信息（持仓/评分/周月趋势/资金流）不再重复；
      * 技术快照带出的支撑/压力、量比、均线结构让等待态不再只有评分和一句模板建议。
      */
+    /** 纪律止损展示行：用户设定价 / 最大亏损%，未设显示风格默认线；跌破标记「已触发」。 */
+    private fun disciplineStopText(
+        price: Double,
+        cost: Double,
+        stopLossPrice: Double?,
+        stopLossPct: Double?,
+        style: HoldingStyle,
+        atrPct: Double?,
+    ): String {
+        val effective = DisciplinePolicy.effectiveStopPrice(stopLossPrice, stopLossPct, cost)
+        val breached = DisciplinePolicy.userStopBreached(price, stopLossPrice, stopLossPct, cost)
+        val setting = when {
+            stopLossPrice != null ->
+                "止损价 " + String.format(Locale.CHINA, "%.2f", stopLossPrice)
+            stopLossPct != null ->
+                "最大亏损 " + String.format(Locale.CHINA, "%.1f%%", stopLossPct) +
+                    (effective?.let { String.format(Locale.CHINA, "（折合 %.2f 元）", it) } ?: "")
+            else ->
+                "未设（默认线 " + String.format(
+                    Locale.CHINA,
+                    "%.1f%%",
+                    DisciplinePolicy.styleStopPct(style, atrPct),
+                ) + "）"
+        }
+        return "${style.label}｜$setting" + if (breached) "｜⚠️ 已触发" else ""
+    }
+
     private fun portfolioDetails(
         position: Position,
         quote: Quote?,
@@ -539,6 +568,17 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
         UiKit.DetailRow(
             "分仓",
             PositionAllocationPolicy.derive(position, allocations[position.code]).displayText,
+        ),
+        UiKit.DetailRow(
+            "纪律止损",
+            disciplineStopText(
+                quote?.price ?: 0.0,
+                position.cost,
+                position.stopLossPrice,
+                position.stopLossPct,
+                position.holdingStyle,
+                technicalTrend?.atrPct,
+            ),
         ),
         UiKit.DetailRow(
             "支撑 / 压力",
@@ -647,6 +687,17 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
             result.entrySetup.stopPrice?.let {
                 UiKit.DetailRow("失效 / 止损", String.format(Locale.CHINA, "%.2f", it))
             },
+            UiKit.DetailRow(
+                "纪律止损",
+                disciplineStopText(
+                    result.price,
+                    result.cost,
+                    result.userStopPrice,
+                    result.userStopPct,
+                    result.holdingStyle,
+                    result.volatility.atrPct,
+                ),
+            ),
             UiKit.DetailRow("应对", responseText),
             swingText?.let { UiKit.DetailRow("波段追加", it) },
             swingDiagnosis?.let { UiKit.DetailRow("加仓诊断", it) },

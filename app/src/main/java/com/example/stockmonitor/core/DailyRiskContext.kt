@@ -59,6 +59,8 @@ data class DailyRiskContext(
     val priceLocation: String? = null,
     val rangeLow: Double? = null,
     val invalidationPrice: Double? = null,
+    /** 用户纪律止损价（持仓设定）；null = 未设置。与自动失效参考价分开报告。 */
+    val userStopPrice: Double? = null,
     val majorTrend: String? = null,
     val fiveDayNoNewLow: Boolean? = null,
     val closesBelowMa20: Int = 0,
@@ -73,6 +75,7 @@ data class DailyRiskContext(
         priceLocation = input.priceLocation,
         rangeLow = input.rangeLow,
         invalidationPrice = input.invalidationPrice,
+        userStopPrice = input.userStopPrice,
         majorTrend = input.majorTrend,
         highExitRisk = input.highExitRisk,
         systemicRisk = input.systemicRisk,
@@ -99,6 +102,10 @@ data class DailyRiskContext(
         if (portfolioRisk) add("组合风险标记（非个股清仓依据）")
         if (eventRisk) add("基本面红灯标记（须核实来源、日期与实质影响）")
         if (liquidityRisk) add("流动性风险标记（须核实）")
+        val userStop = userStopPrice
+        if (userStop != null && userStop.isFinite() && userStop > 0.0 && price <= userStop) {
+            add("跌破用户纪律止损价$userStop（用户授权）")
+        }
         if (invalidation != null && invalidation.isFinite() && invalidation > 0.0 && price <= invalidation) {
             add("跌破自动失效参考价$invalidation（非用户授权止损）")
         }
@@ -114,6 +121,7 @@ data class DailyRiskContextInput(
     val priceLocation: String? = null,
     val rangeLow: Double? = null,
     val invalidationPrice: Double? = null,
+    val userStopPrice: Double? = null,
     val majorTrend: String? = null,
     val fiveDayNoNewLow: Boolean? = null,
     val closesBelowMa20: Int = 0,
@@ -129,6 +137,7 @@ data class DailyRiskContextInput(
         priceLocation = priceLocation,
         rangeLow = rangeLow,
         invalidationPrice = invalidationPrice,
+        userStopPrice = userStopPrice,
         majorTrend = majorTrend,
         fiveDayNoNewLow = fiveDayNoNewLow,
         closesBelowMa20 = closesBelowMa20.coerceAtLeast(0),
