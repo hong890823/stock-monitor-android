@@ -33,7 +33,7 @@ data class EntrySetup(
     val marketFilter: MarketFilter,
     val stopPrice: Double?,
     val reason: String,
-) {
+) : java.io.Serializable {
     val label: String get() = type.label
 
     fun compactText(): String {

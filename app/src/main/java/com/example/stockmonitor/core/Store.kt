@@ -163,6 +163,14 @@ class Store(
         set(value) = prefs.edit().putString(KEY_PORTFOLIO_SNAPSHOT, value).apply()
 
     /**
+     * 持仓逐股分析结果的落盘缓存（[PositionResultsCache] 编解码，Base64 序列化）。
+     * 重启恢复到 Repo，避免「今日要点」常驻待分析；类结构变化解不出来时静默为空，由补跑重算。
+     */
+    var portfolioResults: String?
+        get() = prefs.getString(KEY_PORTFOLIO_RESULTS, null)
+        set(value) = prefs.edit().putString(KEY_PORTFOLIO_RESULTS, value).apply()
+
+    /**
      * 个股所属板块的落盘缓存（[BoardTagCache] 编解码）。
      * 归属变化极慢，长缓存 + 按需拉，免得每 30 分钟的持仓分析都去打 F10。
      */
@@ -813,6 +821,7 @@ class Store(
         private const val KEY_DAILY_REVIEW_DATE = "daily_review_date"
         private const val KEY_STRONG_CONTINUATION_EVENTS = "strong_continuation_events"
         private const val KEY_PORTFOLIO_SNAPSHOT = "portfolio_snapshot"
+        private const val KEY_PORTFOLIO_RESULTS = "portfolio_results"
         private const val KEY_BOARD_TAGS = "board_tags"
         private const val KEY_SECTOR_LEADER_OVERRIDES = "sector_leader_overrides"
         private const val KEY_BOARD_GROUPS = "board_groups"

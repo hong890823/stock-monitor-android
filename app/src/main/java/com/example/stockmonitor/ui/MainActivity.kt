@@ -93,6 +93,7 @@ class MainActivity : AppCompatActivity() {
             switchTab(item.itemId)
             true
         }
+        adoptRestoredFragments()
         switchTab(R.id.nav_market)
 
         requestNotificationPermission()
@@ -127,6 +128,32 @@ class MainActivity : AppCompatActivity() {
         handleAlertIntent(intent)
     }
 
+    private fun tabTag(itemId: Int): String = "tab:$itemId"
+
+    /**
+     * 收编 FragmentManager 自动恢复的旧实例（2026-11-30 修复）：Activity 重建后
+     * fragments 表随实例清空，但 FragmentManager 会把上次的 Fragment 恢复回容器——
+     * hide 切换只认表内的实例，管不到这些「孤儿」，上次停留的 Tab 会留在容器底层，
+     * 从其它 Tab 的透明区域渗出（表现为「持仓 Tab 跑到其它 Tab 下一层」）。
+     * 按 tag 对号入座收回表里；认不出来的（旧版本无 tag、重复实例）直接移除，
+     * 保证表与 FragmentManager 一致。
+     */
+    private fun adoptRestoredFragments() {
+        val idByTag = listOf(
+            R.id.nav_market, R.id.nav_screen, R.id.nav_portfolio, R.id.nav_tools,
+        ).associateBy { tabTag(it) }
+        supportFragmentManager.fragments.toList().forEach { restored ->
+            val itemId = idByTag[restored.tag]
+            if (itemId == null || fragments.containsKey(itemId)) {
+                supportFragmentManager.beginTransaction()
+                    .remove(restored)
+                    .commitNowAllowingStateLoss()
+            } else {
+                fragments[itemId] = restored
+            }
+        }
+    }
+
     private fun switchTab(itemId: Int) {
         currentTab = itemId
         val fragment = fragments.getOrPut(itemId) {
@@ -142,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         if (fragment.isAdded) {
             transaction.show(fragment)
         } else {
-            transaction.add(R.id.fragment_container, fragment)
+            transaction.add(R.id.fragment_container, fragment, tabTag(itemId))
         }
         transaction.commitNowAllowingStateLoss()
         (fragment as? BaseFragment)?.renderIfStale()

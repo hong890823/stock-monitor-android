@@ -48,14 +48,15 @@ class TurnoverTracker(private val store: Store) {
      * @param previousCurve 外部取到的昨日两市合计曲线，可为 null
      * @param final 收盘结算采样：跳过 15 分钟槽位限制，落在 [TurnoverCurve.CLOSE_MINUTE] 之上，
      *   让全天历史（[fullDayHistoryYi]）认它为全天值。盘中 15:00 槽位 tick 缺失时，
-     *   若没有这条路径，全天额会永远停在 14:45 的累计上。
+     *   若没有这条路径，全天额会永远停在 14:45 的累计上。只在收盘后成立（[finalSampleMinute]）：
+     *   午休/盘前的槽位停发不是收盘，半日累计不能钉成全天值，否则会污染全天历史与明日全日基准。
      */
     fun sample(today: Double, calendar: Calendar, previousCurve: TurnoverCurve?, final: Boolean = false): Snapshot? {
         if (!final && TradingCalendar.turnoverSlotMinute(calendar) == null) return null
         if (today <= 0) return null
 
         val sampleMinute =
-            if (final) maxOf(TimeUtils.minuteOfDay(calendar), TurnoverCurve.CLOSE_MINUTE)
+            if (final) finalSampleMinute(calendar) ?: return null
             else TimeUtils.minuteOfDay(calendar)
         val todayDate = TimeUtils.todayText()
         record(todayDate, sampleMinute, today)
@@ -141,6 +142,15 @@ class TurnoverTracker(private val store: Store) {
     }
 
     companion object {
+        /**
+         * 收盘结算采样的落点分钟数：收盘后取 max(真实分钟, [TurnoverCurve.CLOSE_MINUTE])；
+         * 收盘前（午休/盘前）不是结算窗口，返回 null——拒绝把半日额钉成全天值。
+         */
+        internal fun finalSampleMinute(calendar: Calendar): Int? {
+            if (!TradingCalendar.inTurnoverSettleWindow(calendar)) return null
+            return maxOf(TimeUtils.minuteOfDay(calendar), TurnoverCurve.CLOSE_MINUTE)
+        }
+
         /**
          * 用真实采样时刻拼快照。做成纯函数是为了能脱离 [Store] 单测「同一时刻对齐」这条不变式。
          */

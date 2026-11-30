@@ -45,5 +45,9 @@ internal fun portfolioBriefCard(context: Context, store: Store): UiKit.Card = Ui
         if (plan?.focusedRows?.isNotEmpty() == true) {
             addText("本轮重点改善 ${plan.focusedRows.size} 只持仓（最多${PortfolioSwing.MAX_FOCUS_POSITIONS}只）", 11.5f)
         }
+        // 结果可能是重启后从落盘缓存恢复的上一份：标注分析时间，别让人当成实时结论。
+        results.firstOrNull()?.analyzedAt?.takeIf { it.isNotBlank() }?.let {
+            addText("最近分析：$it", 11f, UiKit.color(context, R.color.text_secondary))
+        }
     }
 }

@@ -36,6 +36,16 @@ object SelectionCardPriority {
         else -> CardPriority(BuyPointTier.NONE, 0)
     }
 
+    /**
+     * 买点跟踪卡（2026-11-30 三轮收敛后）：含「今日仍成立的买点」与「候选对账」两段，
+     * 档位取卡内最好——仍成立的买点按已确认档，对账内容（掉榜名单/命中率）按待确认档。
+     */
+    fun buyTrackingCardPriority(confirmedCount: Int, trackingCount: Int): CardPriority = when {
+        confirmedCount > 0 -> CardPriority(BuyPointTier.CONFIRMED, confirmedCount)
+        trackingCount > 0 -> CardPriority(BuyPointTier.NEAR, trackingCount)
+        else -> CardPriority(BuyPointTier.NONE, 0)
+    }
+
     /** 涨停晋级卡：展示层校验通过的「可参与」记录（承接观察线索档）。 */
     fun reclaimCardPriority(participatingCount: Int): CardPriority =
         if (participatingCount > 0) {

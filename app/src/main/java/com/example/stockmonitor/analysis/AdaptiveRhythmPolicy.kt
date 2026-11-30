@@ -6,7 +6,7 @@ data class ImpulseContext(
     val upDays: Int,
     val downDays: Int,
     val gain5Pct: Double,
-) {
+) : java.io.Serializable {
     companion object {
         fun from(closes: List<Double>): ImpulseContext? {
             val valid = closes.filter { it.isFinite() && it > 0.0 }
@@ -57,7 +57,7 @@ data class AdaptiveRhythmDecision(
     val pressure: Int,
     val retreatFactor: Double,
     val reason: String,
-)
+) : java.io.Serializable
 
 /**
  * 自适应节奏的冷启动阈值。历史持续时间分位数尚未采集，当前值保持显式、可替换；

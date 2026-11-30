@@ -516,7 +516,10 @@ object MarketSummary {
         indexItems.forEach { quote ->
             val priceText = if (quote.price >= 100) String.format(Locale.CHINA, "%.0f", quote.price)
             else String.format(Locale.CHINA, "%.2f", quote.price)
-            parts.add(String.format(Locale.CHINA, "%s%s%+.1f%%", quote.name, priceText, quote.changePct))
+            // 名称以数字结尾（如新浪的「科创50」）时必须隔开，否则点数粘在名称后
+            // 被读成「科创501355」（2026-11-30 修复：市场概览科创点数误读）。
+            val separator = if (quote.name.lastOrNull()?.isDigit() == true) " " else ""
+            parts.add(String.format(Locale.CHINA, "%s%s%s%+.1f%%", quote.name, separator, priceText, quote.changePct))
         }
         val today = if (includeTurnover) snapshot?.today ?: 0.0 else 0.0
         if (today > 0) {

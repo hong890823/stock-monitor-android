@@ -46,7 +46,7 @@ data class HighPositionEvidence(
     val trend: TrendAssessment,
     /** 横盘计时（[HighPositionPolicy.stallDays]）：距上次向上突破的连续未创新高日数；创阶段新高清零。 */
     val stallDays: Int = 0,
-)
+) : java.io.Serializable
 
 data class HighPositionDecision(
     val phase: HighPositionPhase,
@@ -59,7 +59,7 @@ data class HighPositionDecision(
     val stallAging: StallAging = StallAging.NONE,
     /** 久盘降档时的止损收紧目标（平台下沿）；未降档为 null。 */
     val stallStopPrice: Double? = null,
-)
+) : java.io.Serializable
 
 object HighPositionPolicy {
     private const val HIGH_RANGE_RATIO = 0.95

@@ -122,6 +122,25 @@ object TradingCalendar {
         return (TimeUtils.minuteOfDay(calendar) / 15) * 15
     }
 
+    /**
+     * 收盘结算采样窗口：交易日 15:00 收盘之后（上证终值修订到 ~15:35，晚间仍可补采）。
+     * 午休/盘前的槽位停发不是收盘——那时的累计只是半日额，不能钉成全天结算值。
+     */
+    fun inTurnoverSettleWindow(calendar: Calendar = TimeUtils.nowCalendar()): Boolean {
+        if (TimeUtils.isWeekend(calendar)) return false
+        return TimeUtils.minuteOfDay(calendar) >= com.example.stockmonitor.core.TurnoverCurve.CLOSE_MINUTE
+    }
+
+    /**
+     * 全天预估展示窗口：交易日 9:30 开盘至 15:00 收盘（含午休——半天已过，外推仍有效）。
+     * 收盘后成交额是确定值，不再展示预估。
+     */
+    fun inTurnoverPredictWindow(calendar: Calendar = TimeUtils.nowCalendar()): Boolean {
+        if (TimeUtils.isWeekend(calendar)) return false
+        return TimeUtils.minuteOfDay(calendar) in (9 * 60 + 30) until
+            com.example.stockmonitor.core.TurnoverCurve.CLOSE_MINUTE
+    }
+
     /** 把当天分钟数格式化成 HH:mm。 */
     fun slotText(slotMinute: Int): String =
         String.format(Locale.CHINA, "%02d:%02d", slotMinute / 60, slotMinute % 60)

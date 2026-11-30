@@ -21,7 +21,7 @@ data class BoxRangeAssessment(
     val lower: Double?,
     val widthPct: Double?,
     val reason: String,
-) {
+) : java.io.Serializable {
     val summary: String
         get() = if (upper != null && lower != null) {
             "${state.label}｜区间 ${format(lower)}～${format(upper)}｜$reason"

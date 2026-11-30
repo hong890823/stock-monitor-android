@@ -209,7 +209,11 @@ class ScreenListUiTest {
         assertFalse(activity.contains(".replace(R.id.fragment_container, fragment)"))
         assertTrue(activity.contains("transaction.hide(it)"))
         assertTrue(activity.contains("transaction.show(fragment)"))
-        assertTrue(activity.contains("transaction.add(R.id.fragment_container, fragment)"))
+        assertTrue(activity.contains("transaction.add(R.id.fragment_container, fragment, tabTag(itemId))"))
+        // Activity 重建后收编 FragmentManager 恢复的旧实例：不收编 hide 切换管不到它们，
+        // 上次停留的 Tab 会留在容器底层渗出到其它 Tab（2026-11-30 修复）。
+        assertTrue(activity.contains("private fun adoptRestoredFragments()"))
+        assertTrue(activity.contains("adoptRestoredFragments()\n        switchTab(R.id.nav_market)"))
         assertTrue(activity.contains("(fragment as? BaseFragment)?.renderIfStale()"))
         assertTrue(baseFragment.contains("view?.isShown == true"))
         assertTrue(baseFragment.contains("private var dataDirty"))

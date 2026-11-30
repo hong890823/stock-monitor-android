@@ -113,6 +113,15 @@ fun syncHoldingInput(positions: List<Position>, keyword: String): HoldingSyncRes
     }
 }
 
+/**
+ * 「输入名称自动带出持仓」联动的取值：唯一匹配到持仓时返回「股数,成本」文本，
+ * 匹配不到或多只匹配返回 null——不填、不打扰，留给用户手填或按钮同步。
+ */
+fun holdingAutoFillInput(positions: List<Position>, keyword: String): String? =
+    syncHoldingInput(positions, keyword)
+        .takeIf { it.status == HoldingSyncStatus.MATCHED }
+        ?.input
+
 private fun matched(position: Position) = HoldingSyncResult(
     status = HoldingSyncStatus.MATCHED,
     input = "${formatHoldingNumber(position.quantity)},${formatHoldingNumber(position.cost)}",

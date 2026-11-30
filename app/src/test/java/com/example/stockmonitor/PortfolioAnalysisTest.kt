@@ -33,6 +33,7 @@ import com.example.stockmonitor.analysis.Volatility
 import com.example.stockmonitor.core.Portfolio
 import com.example.stockmonitor.core.Position
 import com.example.stockmonitor.core.PositionAllocationConfig
+import com.example.stockmonitor.core.PositionResultsCache
 import com.example.stockmonitor.core.RowSnapshot
 import com.example.stockmonitor.core.TradeBook
 import com.example.stockmonitor.core.TradeRecord
@@ -1232,6 +1233,56 @@ class PortfolioAnalysisTest {
         assertTrue(advice.contains("风险观察："))
         assertTrue(advice.contains("红灯丙"))
         assertFalse(advice.contains("等3只"))
+    }
+
+    @Test
+    fun todayBriefWatchLinesNameEachStockAndDropStandingNoise() {
+        // 需要留意（2026-11-30）：逐股一行、只留可动手风险（破位/高位转弱/基本面红灯）；
+        // 深套「别急着补钱」与未分析提示等状态句不再进今日要点。
+        val alertHealth = FundamentalHealth(
+            level = HealthLevel.ALERT,
+            score = 40,
+            verdict = "亮红灯",
+            reasons = listOf("被立案调查"),
+            analyzedAt = "2026-10-12",
+        )
+        val broken = evaluate(price = 30.0, support = 30.5).copy(code = "sh600001", name = "破位甲")
+        val red = evaluate(price = 30.0, support = 29.0, health = alertHealth).copy(code = "sh600003", name = "红灯丙")
+        val deep = evaluate(price = 24.0, support = 20.0, trendWeak = false).copy(code = "sh600004", name = "深套丁")
+        val portfolio = Portfolio(
+            totalCapital = 400_000.0,
+            availableCapital = 100_000.0,
+            initialEntryPct = 5.0,
+            maxPositionPct = 20.0,
+            positions = mutableListOf(
+                Position("sh600001", "破位甲", 500.0, 45.0),
+                Position("sh600003", "红灯丙", 500.0, 45.0),
+                Position("sh600004", "深套丁", 500.0, 45.0),
+            ),
+        )
+        val lines = PortfolioAnalysis.todayBrief(listOf(broken, red, deep), portfolio)
+        val text = lines.joinToString("\n")
+        // 逐股一行：破位与红灯各自成段点名。
+        assertTrue(lines.contains("破位甲：跌破关键价位"))
+        assertTrue(lines.contains("红灯丙：基本面风险：被立案调查"))
+        // 深套与未分析类状态句不进要点。
+        assertFalse(text.contains("别急着补钱"))
+        assertFalse(text.contains("跌得较多"))
+        assertFalse(text.contains("不能判断全部风险"))
+        // 需要留意段里没有可动手风险的深套票不点名。
+        val watchSection = lines.dropWhile { !it.startsWith("需要留意") }.joinToString("\n")
+        assertFalse(watchSection.contains("深套丁"))
+    }
+
+    @Test
+    fun positionResultsSurviveCacheRoundTrip() {
+        // 落盘缓存（2026-11-30）：完整结果往返一致；脏数据/版本漂移安静退回空，由「空则补跑」兜底。
+        val result = evaluate(price = 31.0, support = 30.0, cost = 30.0, trendWeak = false)
+        val decoded = PositionResultsCache.decode(PositionResultsCache.encode(listOf(result)))
+        assertEquals(listOf(result), decoded)
+        assertTrue(PositionResultsCache.decode("!!!not-base64!!!").isEmpty())
+        assertTrue(PositionResultsCache.decode(null).isEmpty())
+        assertTrue(PositionResultsCache.decode("").isEmpty())
     }
 
     @Test

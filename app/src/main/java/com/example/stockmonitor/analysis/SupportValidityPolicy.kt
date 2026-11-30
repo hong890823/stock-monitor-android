@@ -31,7 +31,7 @@ object SupportValidityPolicy {
         val touches: Int,
         val closedBelow: Boolean,
         val reason: String,
-    )
+    ) : java.io.Serializable
 
     fun evaluate(
         support: Double,

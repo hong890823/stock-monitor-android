@@ -10,7 +10,7 @@ data class FundamentalEvidence(
     val financial: Boolean = false,
     /** 重大合规红灯：窗口按 [RiskWarningPolicy.MAJOR_WINDOW_DAYS]（730 天），与报告「风险预警」回溯同口径。 */
     val majorCompliance: Boolean = false,
-)
+) : java.io.Serializable
 
 /**
  * 基本面健康分级：把 [FundamentalResult] 折成破位文案用得上的一句「倾向」。
@@ -39,7 +39,7 @@ data class FundamentalHealth(
     val reasons: List<String>,
     val analyzedAt: String,
     val intradayEvidence: List<FundamentalEvidence> = emptyList(),
-)
+) : java.io.Serializable
 
 /** 基本面健康的缓存快照：fetchedAtMs 用来判断要不要按需补拉。 */
 data class FundamentalHealthSnapshot(val health: FundamentalHealth, val fetchedAtMs: Long)

@@ -10,6 +10,7 @@ import com.example.stockmonitor.core.materializeCapitalCorrection
 import com.example.stockmonitor.core.withCapitalCorrection
 import com.example.stockmonitor.core.HoldingSyncStatus
 import com.example.stockmonitor.core.HoldingStyle
+import com.example.stockmonitor.core.holdingAutoFillInput
 import com.example.stockmonitor.core.syncHoldingInput
 import com.example.stockmonitor.core.updatePosition
 import com.example.stockmonitor.core.updateStopConfig
@@ -256,5 +257,19 @@ class PortfolioTest {
 
         assertEquals(HoldingSyncStatus.NOT_FOUND, result.status)
         assertEquals(null, result.input)
+    }
+
+    @Test
+    fun holdingAutoFillInputFillsOnlyOnUniqueMatch() {
+        // 输入名称自动带出「股数,成本」：唯一匹配才填，匹配不到/多只返回 null 不打扰。
+        val positions = listOf(
+            Position("sh600000", "浦发银行", 1_000.0, 8.5),
+            Position("sh600001", "浦发证券", 500.0, 9.5),
+        )
+        assertEquals("1000,8.5", holdingAutoFillInput(positions, "浦发银行"))
+        assertEquals("500,9.5", holdingAutoFillInput(positions, "600001"))
+        assertNull(holdingAutoFillInput(positions, "浦发"))
+        assertNull(holdingAutoFillInput(positions, "不存在"))
+        assertNull(holdingAutoFillInput(positions, ""))
     }
 }

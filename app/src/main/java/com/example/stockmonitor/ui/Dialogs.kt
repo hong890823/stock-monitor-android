@@ -2,7 +2,9 @@ package com.example.stockmonitor.ui
 
 import android.app.DatePickerDialog
 import android.content.Context
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -37,6 +39,7 @@ import com.example.stockmonitor.core.availableCapitalIsManual
 import com.example.stockmonitor.core.withCapitalCorrection
 import com.example.stockmonitor.core.HoldingSyncStatus
 import com.example.stockmonitor.core.HoldingStyle
+import com.example.stockmonitor.core.holdingAutoFillInput
 import com.example.stockmonitor.core.resolvedAvailableCapital
 import com.example.stockmonitor.core.syncHoldingInput
 import com.example.stockmonitor.core.updatePosition
@@ -86,6 +89,11 @@ object Dialogs {
         message: String? = null,
         fields: List<Field>,
         confirmText: String = "确定",
+        /**
+         * 跨字段自动填入：任一输入框内容变化时按当前表单值算出要补的 {字段序号 -> 值} 并写入。
+         * 用于「输入股票名称自动带出持仓股数/成本」这类联动；返回空 Map 表示不动表单。
+         */
+        autoFill: ((changedIndex: Int, values: List<String>) -> Map<Int, String>)? = null,
         onConfirm: (List<String>) -> Unit,
     ) {
         val container = LinearLayout(context).apply {
@@ -104,7 +112,8 @@ object Dialogs {
         val readers = mutableListOf<() -> String>()
         val valueSetters = mutableListOf<((String) -> Unit)?>()
         val actionButtons = mutableListOf<MaterialButton?>()
-        fields.forEach { field ->
+        var applyingAutoFill = false
+        fields.forEachIndexed { fieldIndex, field ->
             // 字段名做成固定标签放在输入框上方：hint 在预填了默认值时不会显示，
             // 光看几个 0 分不清哪个是数量、哪个是成本。
             container.addView(
@@ -187,6 +196,28 @@ object Dialogs {
                     edit.setSelection(it.length)
                 }
                 actionButtons.add(actionButton)
+                if (autoFill != null) {
+                    edit.addTextChangedListener(
+                        object : TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                            override fun afterTextChanged(s: Editable?) {
+                                if (applyingAutoFill) return
+                                val fills = autoFill(fieldIndex, readers.map { it() })
+                                if (fills.isEmpty()) return
+                                applyingAutoFill = true
+                                try {
+                                    fills.forEach { (target, value) ->
+                                        val setter = valueSetters.getOrNull(target) ?: return@forEach
+                                        if (readers.getOrNull(target)?.invoke() != value) setter(value)
+                                    }
+                                } finally {
+                                    applyingAutoFill = false
+                                }
+                            }
+                        },
+                    )
+                }
             } else {
                 val checked = field.choices.indexOf(field.value).takeIf { it >= 0 } ?: 0
                 val group = RadioGroup(context).apply {
@@ -419,12 +450,32 @@ object Dialogs {
         }
     }
 
+    /**
+     * 「输入股票名称自动带出持仓股数/成本」联动：名称栏（序号 0）唯一匹配到持仓时
+     * 立即写入持仓栏（序号 [holdingIndex]），以持仓配置为准（手动输入也会被覆盖）；
+     * 匹配不到或有多只时不打扰，留给用户手填或「同步持仓」按钮。
+     */
+    private fun holdingAutoFill(
+        positions: List<Position>,
+        holdingIndex: Int = 1,
+    ): (Int, List<String>) -> Map<Int, String> = { changedIndex, values ->
+        if (changedIndex != 0) {
+            emptyMap()
+        } else {
+            holdingAutoFillInput(positions, values.getOrElse(0) { "" })
+                ?.let { mapOf(holdingIndex to it) }
+                .orEmpty()
+        }
+    }
+
     /** 买卖成本计算，等价于 show_trade_calculator。 */
     fun tradeCalculator(scope: CoroutineScope, context: Context) {
+        val store = Store(context)
         input(
             context,
             "💰 买卖成本计算",
-            "股票可留空（只算成本，不取实时价）。操作前持仓填「股数,成本」，本次操作先选买入或卖出，再填「股数,价格」。",
+            "股票可留空（只算成本，不取实时价）。操作前持仓填「股数,成本」，本次操作先选买入或卖出，再填「股数,价格」。" +
+                "输入股票名称会自动带出持仓的股数、成本。",
             listOf(
                 Field("股票名称或代码（可留空）"),
                 Field("操作前持仓：股数,平均成本"),
@@ -432,6 +483,7 @@ object Dialogs {
                 Field("本次股数,价格（例如 500,12.34）"),
                 Field("本次交易总费用（可留空）", numeric = true),
             ),
+            autoFill = holdingAutoFill(store.portfolio.positions),
         ) { values ->
             val keyword = values.getOrElse(0) { "" }
             val holding = splitNumbers(values.getOrElse(1) { "" })
@@ -505,7 +557,8 @@ object Dialogs {
             context,
             "🎯 降低持仓成本买卖策略",
             "直接填想降到的目标成本。系统会结合趋势、支撑/阻力、MA20、波段区间与现有买卖信号，" +
-                "给出回落补仓、冲高卖出后低位接回或风险减仓策略。只算不写回持仓配置。",
+                "给出回落补仓、冲高卖出后低位接回或风险减仓策略。只算不写回持仓配置。" +
+                "输入股票名称会自动带出持仓的股数、成本。",
             listOf(
                 Field("股票名称或代码（可留空）"),
                 Field(
@@ -542,6 +595,7 @@ object Dialogs {
                     numeric = true,
                 ),
             ),
+            autoFill = holdingAutoFill(portfolio.positions),
         ) { values ->
             val keyword = values.getOrElse(0) { "" }
             val holding = splitNumbers(values.getOrElse(1) { "" })

@@ -79,7 +79,7 @@ data class PositionResult(
     val holdingStyle: HoldingStyle = HoldingStyle.MID,
     /** 当日破位→收复循环次数（HoldingBreakTracker.cycleCount）。 */
     val breakRecoverCycles: Int = 0,
-) {
+) : java.io.Serializable {
     val intradayScore: Int
         get() = score - fundFlowScoreDelta
 }
@@ -822,25 +822,30 @@ object PortfolioAnalysis {
             ?.forEachIndexed { index, row ->
                 add("追加买入机会${index + 1}：${row.name}｜${row.action()}｜${row.reason}")
             }
-        val risks = buildList {
-            val broken = currentResults.count { isBreakSignal(it.signal) && it.exitDecision?.stage != HoldingExitStage.HIGH_REDUCE }
-            val high = currentResults.count { it.exitDecision?.stage == HoldingExitStage.HIGH_REDUCE }
-            val deep = currentResults.count { DeepLossPolicy.isDeepLoss(it.cost, it.price, it.volatility.atrPct) }
-            val fundamentalAlerts = currentResults.filter { it.fundamentalHealth?.level == HealthLevel.ALERT }
-            if (broken > 0) add("$broken 只跌破关键价位")
-            if (high > 0) add("$high 只涨到高处后开始走弱")
-            if (deep > 0) add("$deep 只比买入成本跌得较多，别急着补钱")
-            if (fundamentalAlerts.isNotEmpty()) {
-                add(
-                    "基本面风险：" + fundamentalAlerts.joinToString("；") { result ->
-                        val reasons = result.fundamentalHealth?.reasons.orEmpty().joinToString("、")
-                        "${result.name}：${reasons.ifBlank { "具体原因待核实" }}"
-                    },
-                )
+        // 需要留意（2026-11-30 口径）：只留可动手的风险、逐股一行；基本面亮红灯固定点名+原因
+        // （2026-11-24 口径，永不折叠）。深套「别急着补钱」、未分析提示等状态句不进今日要点——
+        // 未分析由上方「数据核实」行兜底，深套在持仓行的浮亏里可见。
+        val watchLines = priorityOrdered(currentResults).mapNotNull { result ->
+            val issues = buildList {
+                if (isBreakSignal(result.signal) && result.exitDecision?.stage != HoldingExitStage.HIGH_REDUCE) {
+                    add("跌破关键价位")
+                }
+                if (result.exitDecision?.stage == HoldingExitStage.HIGH_REDUCE) {
+                    add("涨到高处后开始走弱")
+                }
+                if (result.fundamentalHealth?.level == HealthLevel.ALERT) {
+                    val reasons = result.fundamentalHealth?.reasons.orEmpty().joinToString("、")
+                    add("基本面风险：${reasons.ifBlank { "具体原因待核实" }}")
+                }
             }
-            if (currentResults.size < holdings.size) add("部分持仓还没分析，不能判断全部风险")
+            if (issues.isEmpty()) null else "${result.name}：" + issues.joinToString("；")
         }
-        add(if (risks.isEmpty()) "需要留意：现有分析未提示额外风险，不代表没有风险" else "需要留意：${risks.joinToString("；")}")
+        if (watchLines.isEmpty()) {
+            add("需要留意：现有分析未提示额外风险，不代表没有风险")
+        } else {
+            add("需要留意：")
+            watchLines.forEach { add(it) }
+        }
     }
 
     private fun todayPerformance(

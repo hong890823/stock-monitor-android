@@ -91,7 +91,6 @@ import com.example.stockmonitor.analysis.MultiTimeframeTrend
 import com.example.stockmonitor.analysis.ObservationBuyAlert
 import com.example.stockmonitor.analysis.ObservationBreakoutRiskAlert
 import com.example.stockmonitor.analysis.ObservationEligibility
-import com.example.stockmonitor.analysis.ObservationFollowupAlert
 import com.example.stockmonitor.analysis.ObservationEntryPolicy
 import com.example.stockmonitor.analysis.ObservationEvidenceFactory
 import com.example.stockmonitor.analysis.ObservationPool
@@ -327,9 +326,6 @@ class MonitorService : Service() {
     private val etfFlowTracker = EtfFlowTracker()
     private var etfHistoryLoaded = false
 
-    /** 买点失效反向提醒的降级防抖（见 ObservationFollowupAlert.INVALIDATION_CONFIRM_MS）；日切清零。 */
-    private val followupInvalidationSinceMs = mutableMapOf<String, Long>()
-    private var followupDay: String? = null
     private val exitReviewDedup = com.example.stockmonitor.core.ExitReviewDedup()
     private val pendingObservationBuyAlerts =
         java.util.concurrent.ConcurrentHashMap<String, ObservationCandidate>()
@@ -411,6 +407,8 @@ class MonitorService : Service() {
         Repo.strongContinuationEvents = StrongContinuationEvent.decode(store.strongContinuationEvents)
         // 状态快照同样落盘：没有它，重启后第一份报告写不出「较昨日」。
         Repo.portfolioSnapshot = PortfolioSnapshotJson.decode(store.portfolioSnapshot)
+        // 逐股分析结果同样落盘：没有它，进程重启后「今日要点」常驻待分析（2026-11-30）。
+        Repo.portfolioResults = com.example.stockmonitor.core.PositionResultsCache.decode(store.portfolioResults)
         // 复盘同样落盘，重启后仍能翻看昨天收盘时的那一份。
         Repo.dailyReviewText = store.lastDailyReviewText
         // 选股结果同样落盘：盘中不自动扫描后，重启靠它恢复，不再空白。
@@ -3448,7 +3446,10 @@ class MonitorService : Service() {
             // 收盘结算：15:00 后槽位停发，但上证常到 15:35 才修订终值——
             // 用最新行情合计补采「收盘结算值」（落在 15:00 之上，全天历史认它为全天额），
             // 终值修订走高时再刷。此前全天值只靠 15:00 那一分钟的 tick，缺失就永远停在 14:45。
-            if (!turnoverFinalSampled || total > (Repo.turnoverSnapshot?.today ?: 0.0)) {
+            // 只在收盘后补采：午休/盘前的槽位停发不是收盘，半日额不能钉成全天结算值。
+            if (TradingCalendar.inTurnoverSettleWindow(calendar) &&
+                (!turnoverFinalSampled || total > (Repo.turnoverSnapshot?.today ?: 0.0))
+            ) {
                 val finalSnapshot = turnoverTracker?.sample(total, calendar, previousCurve(today), final = true)
                 if (finalSnapshot != null) {
                     Repo.turnoverSnapshot = finalSnapshot
@@ -4136,12 +4137,14 @@ class MonitorService : Service() {
             }
         }
         // 突破延续下杀：从“没有风险”转为“有风险”时报告一次事实，停止追买。
-        // 走当日事件账本（同股同日一次），不占机会类预算；观察池是用户显式维护的列表，
-        // 不受“自选股盘中提醒”开关限制。
+        // 走当日事件账本（同股同日一次），不占机会类预算。2026-11-30 用户口径：只推持仓票——
+        // 非持仓（观察池/自选）的下杀风险没有行动意义，只落账不打扰。
+        val breakoutHeldCodes = StockAlertScope.heldCodes(store.portfolio.positions)
         accepted.values
             .filter { candidate ->
                 val previous = currentByKey[candidate.code to candidate.strategy]
-                previous != null && ObservationBreakoutRiskAlert.shouldNotify(previous, candidate)
+                candidate.code in breakoutHeldCodes &&
+                    previous != null && ObservationBreakoutRiskAlert.shouldNotify(previous, candidate)
             }
             .forEach { candidate ->
                 sendCheckedAlert(
@@ -4208,7 +4211,6 @@ class MonitorService : Service() {
             if (outcome.state.isSent()) pendingObservationBuyAlerts.remove(key)
         }
         applyObservationAlertOutcomes(alertOutcomes)
-        dispatchObservationFollowups({ currentByKey[it.code to it.strategy] }, updated, today)
         Repo.notifyChanged()
     }
 
@@ -4300,11 +4302,13 @@ class MonitorService : Service() {
                 }.mapValues { (code, candidate) ->
                     ObservationEligibility.applyQuoteGate(candidate, Repo.quotes[code] ?: quotes[code])
                 }
-        // 自选股候选同样在“突破转下杀”时报告一次风险事实。
+        // 自选股候选同样在“突破转下杀”时报告一次风险事实；同样只推持仓票（2026-11-30）。
+        val watchlistBreakoutHeldCodes = StockAlertScope.heldCodes(store.portfolio.positions)
         accepted.values
             .filter { candidate ->
                 val previous = currentByCode[candidate.code]
-                previous != null && ObservationBreakoutRiskAlert.shouldNotify(previous, candidate)
+                candidate.code in watchlistBreakoutHeldCodes &&
+                    previous != null && ObservationBreakoutRiskAlert.shouldNotify(previous, candidate)
             }
             .forEach { candidate ->
                 sendCheckedAlert(
@@ -4379,7 +4383,6 @@ class MonitorService : Service() {
             if (outcome.state.isSent()) pendingWatchlistBuyAlerts.remove(key)
         }
         applyObservationAlertOutcomes(alertOutcomes)
-        dispatchObservationFollowups({ currentByCode[it.code] }, updated, today)
         Repo.notifyChanged()
     }
 
@@ -4387,84 +4390,6 @@ class MonitorService : Service() {
      * 14:30 后对当前仍有效的买点做尾盘复核。实时转入买点的通知仍按原链路发送；
      * 这里是独立的收盘前复核，每只股票每天至多补发一次，且必须再次通过交易守卫。
      */
-    /**
-     * 买点前后向补充提醒（[ObservationFollowupAlert]）：布防/进度解决「提醒即末期」，
-     * 失效反向解决「盘中成立、尾盘翻脸没人吭声」。全部提示类：不占机会预算、不改状态机，
-     * 走 [sendCheckedAlert] 每码每类型每日一次；失效另有 90 秒降级防抖（单轮量比抖动不算数）。
-     */
-    private fun dispatchObservationFollowups(
-        previousOf: (ObservationCandidate) -> ObservationCandidate?,
-        currentList: List<ObservationCandidate>,
-        today: String,
-    ) {
-        if (followupDay != today) {
-            followupDay = today
-            followupInvalidationSinceMs.clear()
-        }
-        val now = System.currentTimeMillis()
-        val inBuyWindow = TradingCalendar.inObservationBuySignalWindow(TimeUtils.nowCalendar())
-        val sentCodes = store.candidateBuyAlertKeys
-            .filter { it.startsWith("$today:") }
-            .map { it.substringAfter(':') }
-            .toSet()
-        // 同 code 多策略条目（PRE_BREAKOUT 与 LEADER 并存）：任一条目仍在买点就不是失效。
-        val buyStageCodes = currentList
-            .filter { it.stage == ObservationStage.BUY_CANDIDATE && it.lastEvaluatedDate == today }
-            .map { it.code }
-            .toSet()
-        currentList.forEach { candidate ->
-            val previous = previousOf(candidate) ?: return@forEach
-            if (inBuyWindow && ObservationFollowupAlert.shouldNotifyDefense(previous, candidate)) {
-                sendCheckedAlert(
-                    type = "obsDefense",
-                    code = candidate.code,
-                    id = NotificationIds.of(ALERT_ID_OBSERVATION_FOLLOWUP, "defense:${candidate.code}"),
-                    title = ObservationFollowupAlert.defenseTitle(candidate.name),
-                    body = ObservationFollowupAlert.defenseBody(candidate),
-                    signal = false,
-                    consumeBudget = false,
-                )
-            }
-            if (inBuyWindow && ObservationFollowupAlert.shouldNotifyProgress(previous, candidate)) {
-                sendCheckedAlert(
-                    type = "obsProgress",
-                    eventKey = "obsProgress:${candidate.entryConfirmationRounds}",
-                    code = candidate.code,
-                    id = NotificationIds.of(ALERT_ID_OBSERVATION_FOLLOWUP, "progress:${candidate.code}"),
-                    title = ObservationFollowupAlert.progressTitle(
-                        candidate.name,
-                        candidate.entryConfirmationRounds,
-                        candidate.entryConfirmationRequiredRounds,
-                    ),
-                    body = ObservationFollowupAlert.progressBody(candidate),
-                    signal = false,
-                    consumeBudget = false,
-                )
-            }
-            val demoted = ObservationFollowupAlert.shouldNotifyInvalidation(previous, candidate) &&
-                candidate.code !in buyStageCodes && candidate.lastEvaluatedDate == today
-            if (demoted && candidate.code in sentCodes) {
-                val firstAt = followupInvalidationSinceMs[candidate.code]
-                if (firstAt == null) {
-                    followupInvalidationSinceMs[candidate.code] = now
-                } else if (now - firstAt >= ObservationFollowupAlert.INVALIDATION_CONFIRM_MS) {
-                    followupInvalidationSinceMs.remove(candidate.code)
-                    sendCheckedAlert(
-                        type = "obsInvalidation",
-                        code = candidate.code,
-                        id = NotificationIds.of(ALERT_ID_OBSERVATION_FOLLOWUP, "invalid:${candidate.code}"),
-                        title = ObservationFollowupAlert.invalidationTitle(candidate.name),
-                        body = ObservationFollowupAlert.invalidationBody(candidate),
-                        signal = false,
-                        consumeBudget = false,
-                    )
-                }
-            } else if (!demoted) {
-                followupInvalidationSinceMs.remove(candidate.code)
-            }
-        }
-    }
-
     private fun notifyTailObservationCandidates() {
         val calendar = TimeUtils.nowCalendar()
         if (!TradingCalendar.inTailObservationReviewWindow(calendar)) return
@@ -4530,40 +4455,8 @@ class MonitorService : Service() {
                 refundPushBudget(candidate.code)
             }
         }
-        // 尾盘定型/失效：复核**当日已通知**的买点（sentCodes）——
-        // 「盘中成立、尾盘翻脸」的缺口在这里封口：仍成立给定型，不成立给失效。
-        // 失效与盘中失效共用每日一次事件键（obsInvalidation），谁先发谁算，不重复。
-        val followupCandidates = (store.observationPool + store.watchlistBuyCandidates)
-            .filter { it.code in sentCodes && it.lastEvaluatedDate == today }
-            .groupBy { it.code }
-            .values
-            .map { sameCode ->
-                sameCode.firstOrNull { it.stage == ObservationStage.BUY_CANDIDATE } ?: sameCode.first()
-            }
-        for (candidate in followupCandidates) {
-            val stillBuy = candidate.stage == ObservationStage.BUY_CANDIDATE && ObservationBuyAlert.canNotify(candidate)
-            if (stillBuy) {
-                sendCheckedAlert(
-                    type = "obsTailFinal",
-                    code = candidate.code,
-                    id = NotificationIds.of(ALERT_ID_TAIL_OBSERVATION, "final:${candidate.code}"),
-                    title = ObservationFollowupAlert.tailFinalTitle(candidate.name),
-                    body = ObservationFollowupAlert.tailFinalBody(candidate),
-                    signal = false,
-                    consumeBudget = false,
-                )
-            } else if (candidate.stage != ObservationStage.BUY_CANDIDATE) {
-                sendCheckedAlert(
-                    type = "obsInvalidation",
-                    code = candidate.code,
-                    id = NotificationIds.of(ALERT_ID_OBSERVATION_FOLLOWUP, "invalid:${candidate.code}"),
-                    title = ObservationFollowupAlert.invalidationTitle(candidate.name),
-                    body = ObservationFollowupAlert.invalidationBody(candidate),
-                    signal = false,
-                    consumeBudget = false,
-                )
-            }
-        }
+        // 尾盘定型/买点失效（2026-11-30 用户口径）：不再推送，成立/失效状态
+        // 在选股 Tab「买点跟踪」卡内查看（ObservationFollowupAlert 状态判定）。
     }
 
     private data class ObservationAlertAttempt(
@@ -5334,10 +5227,27 @@ class MonitorService : Service() {
 
     private fun observationKey(candidate: ObservationCandidate): String = "${candidate.strategy.name}:${candidate.code}"
 
+    /** 进程重启后结果为空时的补跑标记：一次进程只补一次，失败留给槽位/手动兜底。 */
+    private var portfolioBootstrapAttempted = false
+
     /** 持仓分析：盘中每半小时槽位一次。 */
     private fun launchPortfolioIfNeeded(calendar: Calendar = TimeUtils.nowCalendar()) {
         val portfolio = store.portfolio
         if (portfolio.positions.isEmpty()) return
+        // 结果为空（进程重启且落盘缓存缺失/失效）时先补跑一次，别让「今日要点」常驻待分析；
+        // 盘后没有槽位也补——用收盘数据的分析同样有效。补跑同样认领当前槽位，不与槽位轮重复跑。
+        if (Repo.portfolioResults.isEmpty() && !portfolioBootstrapAttempted) {
+            portfolioBootstrapAttempted = true
+            val bootSlot = TradingCalendar.intradaySlot(calendar) ?: "reboot:${TimeUtils.todayText()}"
+            scope.launch {
+                val completed = runPortfolioAnalysis(bootSlot)
+                if (completed) {
+                    lastPortfolioSlot = bootSlot
+                    store.portfolioSlot = bootSlot
+                }
+            }
+            return
+        }
         val slot = TradingCalendar.intradaySlot(calendar) ?: return
         if (slot == lastPortfolioSlot || slot == portfolioSlotInFlight) return
         portfolioSlotInFlight = slot
@@ -5470,6 +5380,8 @@ class MonitorService : Service() {
             }
             Repo.portfolioSwing = swingPlan
             Repo.portfolioResults = results
+            // 结果落盘（缓存）：重启恢复用；写失败不阻塞主流程，下次分析再写。
+            store.portfolioResults = com.example.stockmonitor.core.PositionResultsCache.encode(results)
             results.forEach { result ->
                 liveQuotes[result.code]?.let { quote -> notifyPortfolioSignal(result, quote) }
                 liveQuotes[result.code]?.let { quote ->
@@ -5927,21 +5839,13 @@ class MonitorService : Service() {
         }
 
         // 3. 浮亏纪律检查点：越过风格线 / -10% 检查点逐档提醒；深套线以下走 DEEP_T，不重复弹。
+        //    2026-11-30 用户口径：暂时停推本类提醒。检查点状态照记（档位判定与 DEEP_T 降级不受影响），
+        //    恢复推送时不会把旧档补弹出来。
         if (pnlPct != null && pnlPct.isFinite()) {
             val deepThreshold = DeepLossPolicy.deepLossThresholdPct(atrPct)
             if (pnlPct > deepThreshold) {
                 DisciplinePolicy.crossedCheckpoints(pnlPct, holdingStyle, atrPct).forEach { label ->
-                    val key = "checkpoint|$code|$label"
-                    val state = "checkpoint|$label"
-                    if (disciplineAlerts[key] != state) {
-                        disciplineAlerts[key] = state
-                        Notifier.alert(
-                            this,
-                            NotificationIds.of(ALERT_ID_DISCIPLINE, key),
-                            "⚖️ $name·浮亏纪律检查",
-                            DisciplinePolicy.checkpointAlertText(pnlPct, listOf(label), holdingStyle, mitigated),
-                        )
-                    }
+                    disciplineAlerts["checkpoint|$code|$label"] = "checkpoint|$label"
                 }
             }
         }
@@ -6372,13 +6276,10 @@ class MonitorService : Service() {
         private const val MARKET_FUND_FLOW_MAX_NOTIFY_PER_DAY = 3
         private const val MARKET_FUND_FLOW_COOLDOWN_MS = 30 * 60_000L
         private const val MARKET_FUND_FLOW_MAX_HOLDING_LINES = 6
-        /** 观察池/自选候选“突破延续下杀风险”（风险事实，不占机会预算）。 */
+        /** 观察池/自选候选“突破延续下杀风险”（风险事实，不占机会预算；2026-11-30 起仅持仓票推送）。 */
         private const val ALERT_ID_OBSERVATION_BREAKOUT_RISK = 8800
 
-        /** 买点前后向补充提醒（布防/进度/失效/尾盘定型），基址共用、键按类型区分。 */
-        private const val ALERT_ID_OBSERVATION_FOLLOWUP = 8850
-
-        /** 纪律止损提醒（用户止损触发 / 阴跌磨损升级 / 浮亏纪律检查点）的 ID 基址。 */
+        /** 纪律止损提醒（用户止损触发 / 阴跌磨损升级）的 ID 基址；浮亏纪律检查点 2026-11-30 起停推。 */
         private const val ALERT_ID_DISCIPLINE = 8900
 
         private const val LAUNCH_UNIVERSE_LIMIT = 200

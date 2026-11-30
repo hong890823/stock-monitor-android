@@ -44,7 +44,7 @@ data class TrendAssessment(
     val allowsTSell: Boolean,
     val allowsBottomReversal: Boolean,
     val riskOnly: Boolean,
-) {
+) : java.io.Serializable {
     val summary: String get() = "${major.label}｜${shortTerm.label}｜$reason"
 }
 

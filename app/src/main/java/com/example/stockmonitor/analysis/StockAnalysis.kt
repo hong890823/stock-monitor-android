@@ -14,7 +14,7 @@ data class OpeningStructure(
     val openToCurrentPct: Double,
     val type: String,
     val structure: String,
-)
+) : java.io.Serializable
 
 data class Volatility(
     val atr: Double,
@@ -23,9 +23,9 @@ data class Volatility(
     val bollUpper: Double,
     val bollLower: Double,
     val bollPosition: Double?,
-)
+) : java.io.Serializable
 
-data class TrendStrength(val adx: Double?, val plusDi: Double?, val minusDi: Double?)
+data class TrendStrength(val adx: Double?, val plusDi: Double?, val minusDi: Double?) : java.io.Serializable
 
 data class MacdValues(val dif: Double, val dea: Double, val hist: Double, val previousHist: Double)
 

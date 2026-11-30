@@ -58,6 +58,30 @@ class SelectionCardPriorityTest {
     }
 
     @Test
+    fun buyTrackingCardUsesBestSectionTier() {
+        // 买点跟踪卡（2026-11-30）：今日仍成立的买点按已确认档，布防/失效跟踪按待确认档；空卡不展示。
+        assertFalse(SelectionCardPriority.buyTrackingCardPriority(0, 0).visible)
+        val confirmed = SelectionCardPriority.buyTrackingCardPriority(2, 5)
+        assertTrue(confirmed.visible)
+        assertEquals(SelectionCardPriority.BuyPointTier.CONFIRMED, confirmed.tier)
+        assertEquals(2, confirmed.count)
+        val tracking = SelectionCardPriority.buyTrackingCardPriority(0, 3)
+        assertEquals(SelectionCardPriority.BuyPointTier.NEAR, tracking.tier)
+
+        data class Card(val name: String, val priority: SelectionCardPriority.CardPriority)
+
+        val cards = listOf(
+            Card("跟踪", SelectionCardPriority.buyTrackingCardPriority(1, 4)),
+            Card("观察池", SelectionCardPriority.poolCardPriority(1, 2, 0, 5)),
+            Card("跟踪B", SelectionCardPriority.buyTrackingCardPriority(0, 6)),
+            Card("快扫", SelectionCardPriority.scanCardPriority(20)),
+        )
+        val sorted = SelectionCardPriority.sortByBuyPoint(cards) { it.priority }.map { it.name }
+        // 已确认档同为 1 只时保持原序（稳定排序）> 待确认档跟踪B 6 > 线索档快扫。
+        assertEquals(listOf("跟踪", "观察池", "跟踪B", "快扫"), sorted)
+    }
+
+    @Test
     fun equalPriorityKeepsOriginalOrder() {
         data class Card(val name: String, val priority: SelectionCardPriority.CardPriority)
 

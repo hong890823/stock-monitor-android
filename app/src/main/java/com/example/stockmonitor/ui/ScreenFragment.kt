@@ -18,6 +18,8 @@ import com.example.stockmonitor.analysis.VolumePriceSignal
 import com.example.stockmonitor.analysis.ObservationBuyAlert
 import com.example.stockmonitor.analysis.ObservationEligibility
 import com.example.stockmonitor.analysis.ObservationDisplayRankingPolicy
+import com.example.stockmonitor.analysis.ObservationFollowupAlert
+import com.example.stockmonitor.analysis.CandidateReconciliation
 import com.example.stockmonitor.analysis.LimitUpFilterPolicy
 import com.example.stockmonitor.analysis.StrongSectorRankingPolicy
 import com.example.stockmonitor.analysis.TimeUtils
@@ -88,6 +90,24 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
             preferences.edit().putBoolean(key, expanded).apply()
         }
     }
+
+    /**
+     * 卡内整宽小按钮（与持仓页「交易工具」按钮同款式）。
+     * 此前裸 MaterialButton 默认样式宽窄不一、长文案换行挤压，观感错乱。
+     */
+    private fun cardActionButton(context: Context, text: String, onClick: () -> Unit): MaterialButton =
+        MaterialButton(context).apply {
+            this.text = text
+            textSize = 13f
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = UiKit.dp(context, 6)
+                bottomMargin = UiKit.dp(context, 2)
+            }
+            setOnClickListener { onClick() }
+        }
 
     private data class SelectionRowData(
         val key: String,
@@ -630,6 +650,10 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
         val rankingContext = selectionRankingContext(observationPool)
         val limitFilter = currentLimitFilter(context)
         addLimitFilter(context, limitFilter)
+        // 精简模式（2026-11-30 用户口径）：只展示买点确定性高的「买点跟踪」「持续观察池」两档，
+        // 搜索/扫描状态/涨停晋级/快扫/深扫默认收起；说明卡里可随时恢复。
+        val showAllCards = context.getSharedPreferences("screen_ui", Context.MODE_PRIVATE)
+            .getBoolean("show_all_cards", false)
         // 卡片买点优先级（2026-11-26）：股票卡按卡内最好买点档位降序挂载、同档比只数；
         // 没有买点相关行的卡不展示。「扫描状态」固定顶部、「说明」固定底部不参与。
         val stockCards = mutableListOf<Pair<SelectionCardPriority.CardPriority, android.view.View>>()
@@ -761,7 +785,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                 }
             }
         }
-        screenCard(context, "pool_search", "🔎 候选池搜索").apply {
+        if (showAllCards) screenCard(context, "pool_search", "🔎 候选池搜索").apply {
             add(
                 android.widget.EditText(context).apply {
                     hint = "输入股票名称或代码，如：科达制造 / 600499"
@@ -783,7 +807,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
         }
         refreshSearchResults()
 
-        screenCard(context, "scan_status", "📡 扫描状态").apply {
+        if (showAllCards) screenCard(context, "scan_status", "📡 扫描状态").apply {
             addKeyValue("当前状态", Repo.screenStatus)
             Repo.screenProgress?.let { addKeyValue("进度", it) }
             if (Repo.screenStale) {
@@ -799,6 +823,92 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                 11.5f,
             )
             container.addView(view)
+        }
+
+        // ── 买点跟踪（2026-11-30 两轮收敛后）：只展示「今日仍成立的买点」与「候选对账」。
+        // 失效行与布防段不再展示（用户口径：太多看不过来）；失效的隔日影响由对账的
+        // 「昨日掉榜」承接，布防中的票在持续观察池待确认段可见。
+        val trackedPool = ObservationEligibility.deduplicateCandidates(
+            observationPool + store.watchlistBuyCandidates,
+        )
+        val trackedToday = TimeUtils.todayText()
+        val todayBuyItems = ObservationDisplayRankingPolicy.rank(
+            candidates = trackedPool.filter { it.code in alertedCodes },
+            tierOf = ObservationEligibility::displayTier,
+        )
+        val stillBuyItems = todayBuyItems.filter { ObservationFollowupAlert.isStillBuy(it, trackedToday) }
+        val droppedYesterday = CandidateReconciliation.droppedFromYesterday(
+            snapshots = Repo.observationSnapshots,
+            currentByCode = trackedPool.associateBy { it.code },
+            today = trackedToday,
+            quotes = Repo.quotes,
+        )
+        val nextDayStats = CandidateReconciliation.nextDayStats(Repo.observationSnapshots, trackedToday)
+        if (stillBuyItems.isNotEmpty() || droppedYesterday.isNotEmpty() || nextDayStats != null) {
+            screenCard(context, "buy_defense", "🔭 买点跟踪").apply {
+                if (stillBuyItems.isNotEmpty()) {
+                    addText(
+                        "🔔 今日买点仍成立（${stillBuyItems.size}只）｜不再单独推送，在此查看。",
+                        11.5f,
+                        UiKit.color(context, R.color.brand_primary),
+                    )
+                    stillBuyItems.forEach { candidate ->
+                        addText(
+                            ObservationFollowupAlert.stillValidTitle(candidate.name),
+                            12.5f,
+                            UiKit.color(context, R.color.risk_good),
+                        )
+                        addText(
+                            ObservationFollowupAlert.stillValidBody(candidate),
+                            11.5f,
+                            UiKit.color(context, R.color.text_secondary),
+                        )
+                    }
+                }
+                // 近20日买点的次日表现先量化「被埋概率」，数据难看再谈收紧门槛。
+                if (droppedYesterday.isNotEmpty()) {
+                    addText(
+                        "📋 昨日可参与、今日掉榜（${droppedYesterday.size}只）｜掉榜不等于必跌，" +
+                            "但隔夜追入的风险就在这。",
+                        11.5f,
+                        UiKit.color(context, R.color.warn),
+                    )
+                    droppedYesterday.forEach { dropped ->
+                        val change = dropped.todayChangePct?.let {
+                            "｜今日 ${String.format(Locale.CHINA, "%+.1f%%", it)}"
+                        }.orEmpty()
+                        val reason = dropped.reason?.let {
+                            "｜${if (it.length <= 24) it else it.take(23) + "…"}"
+                        }.orEmpty()
+                        addText(
+                            "${dropped.name}：昨日可参与 → 今日${dropped.todayStageLabel}$change$reason",
+                            11.5f,
+                            UiKit.color(context, R.color.text_secondary),
+                        )
+                    }
+                }
+                if (nextDayStats != null) {
+                    addText(
+                        "📈 候选对账：${nextDayStats.sinceDate}~${nextDayStats.untilDate} 买点已确认 ${nextDayStats.samples} 个" +
+                            "｜次日上涨 ${nextDayStats.upCount} 个（${String.format(Locale.CHINA, "%.0f%%", nextDayStats.upRatePct)}）" +
+                            "｜次日平均 ${String.format(Locale.CHINA, "%+.1f%%", nextDayStats.avgChangePct)}",
+                        11.5f,
+                        UiKit.color(context, R.color.brand_primary),
+                    )
+                } else {
+                    addText(
+                        "📈 候选对账：已开始记录买点的次日表现，积累几个交易日后可看命中率。",
+                        11.5f,
+                        UiKit.color(context, R.color.text_secondary),
+                    )
+                }
+                stockCards.add(
+                    SelectionCardPriority.buyTrackingCardPriority(
+                        confirmedCount = stillBuyItems.size,
+                        trackingCount = droppedYesterday.size + if (nextDayStats != null) 1 else 0,
+                    ) to view,
+                )
+            }
         }
 
         screenCard(context, "observation_pool", "👀 持续观察池").apply {
@@ -843,6 +953,82 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
             }
             val highestNear = active.count {
                 (it.highestStage ?: it.stage) == ObservationStage.NEAR_ENTRY
+            }
+            // ── 启动前潜力名单（2026-11-30 用户口径）：默认收起、点标题行展开，
+            // 展开状态随偏好持久化（与卡片折叠同款），刷新重建不回弹。
+            val launchPrefs = context.getSharedPreferences("screen_ui", Context.MODE_PRIVATE)
+            var launchExpanded = launchPrefs.getBoolean("launch_list_expanded", false)
+            if (preBreakout.isNotEmpty()) {
+                val launchRows = android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    visibility = if (launchExpanded) View.VISIBLE else View.GONE
+                }
+                val launchToggle = UiKit.body(
+                    context,
+                    if (launchExpanded) "收起 ▴" else "展开 ▾",
+                    12f,
+                    UiKit.color(context, R.color.brand_primary),
+                )
+                val launchHeader = android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(0, UiKit.dp(context, 5), 0, UiKit.dp(context, 2))
+                    addView(
+                        UiKit.body(
+                            context,
+                            "🚀 启动前潜力（${preBreakout.size}只）",
+                            13f,
+                            UiKit.color(context, R.color.brand_primary),
+                        ).apply {
+                            layoutParams = android.widget.LinearLayout.LayoutParams(
+                                0,
+                                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                                1f,
+                            )
+                        },
+                    )
+                    addView(launchToggle)
+                }
+                launchHeader.setOnClickListener {
+                    launchExpanded = !launchExpanded
+                    launchPrefs.edit().putBoolean("launch_list_expanded", launchExpanded).apply()
+                    launchRows.visibility = if (launchExpanded) View.VISIBLE else View.GONE
+                    launchToggle.text = if (launchExpanded) "收起 ▴" else "展开 ▾"
+                }
+                add(launchHeader)
+                launchRows.addView(
+                    UiKit.body(
+                        context,
+                        "快扫/深扫命中进池的线索，按买点优劣排；逐股完整分析在下方状态分组。",
+                        11.5f,
+                        UiKit.color(context, R.color.text_secondary),
+                    ),
+                )
+                ObservationDisplayRankingPolicy.rank(preBreakout, tierOf = ObservationEligibility::displayTier)
+                    .forEach { candidate ->
+                        val quote = Repo.quotes[candidate.code]
+                        val priceText = quote?.price?.takeIf { it.isFinite() && it > 0 }
+                            ?.let { String.format(Locale.CHINA, "%.2f", it) }
+                            ?: String.format(Locale.CHINA, "%.2f", candidate.lastPrice)
+                        val changeText = quote?.changePct?.takeIf { it.isFinite() }
+                            ?.let { String.format(Locale.CHINA, "%+.1f%%", it) }
+                            ?: "—"
+                        launchRows.addView(
+                            UiKit.body(
+                                context,
+                                "${candidate.name}｜$priceText｜$changeText｜${candidate.stage.label}",
+                                11.5f,
+                                UiKit.color(context, R.color.text_secondary),
+                            ),
+                        )
+                    }
+                add(launchRows)
+            } else {
+                addText(
+                    "🚀 启动前潜力（0只）｜快扫/深扫命中的股票进这里，按买点优劣排。",
+                    11.5f,
+                    UiKit.color(context, R.color.text_secondary),
+                )
             }
             addKeyValue(
                 "状态总览",
@@ -1169,7 +1355,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
             if (priority.visible) stockCards.add(priority to view)
         }
 
-        screenCard(context, "limit_promotion_observation", "🔥 涨停晋级观察").apply {
+        if (showAllCards) screenCard(context, "limit_promotion_observation", "🔥 涨停晋级观察").apply {
             // 盘中只记录、不推送；服务没跑时从本地落盘恢复，盘后和进程重启后仍能复核。
             val reclaimRecords = Repo.firstBoardReclaimObservations
                 .ifEmpty { store.firstBoardReclaimObservations.toList() }
@@ -1322,7 +1508,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
             if (priority.visible) stockCards.add(priority to view)
         }
 
-        screenCard(context, "indicator_scan", "📊 指标两档 · 快扫").apply {
+        if (showAllCards) screenCard(context, "indicator_scan", "📊 指标两档 · 快扫").apply {
             addKeyValue("池子", "快扫成交量前200只；深扫覆盖全市场 / 最多420根前复权日线")
             addKeyValue("耗时", "秒级")
             addKeyValue("上次刷新", Repo.screenIndicatorAt ?: "尚未扫描")
@@ -1432,7 +1618,7 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
             if (priority.visible) stockCards.add(priority to view)
         }
 
-        screenCard(context, "trend_scan", "🔭 513 与趋势 · 深扫").apply {
+        if (showAllCards) screenCard(context, "trend_scan", "🔭 513 与趋势 · 深扫").apply {
             addKeyValue("池子", "全部沪深A股 / 最多420根前复权日线")
             addKeyValue("耗时", "数分钟（数千根日K）")
             addKeyValue("上次刷新", Repo.screenPatternAt ?: "尚未扫描")
@@ -1536,15 +1722,28 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
         screenCard(context, "help", "ℹ️ 说明").apply {
             addText(ScreenHelpCopy.PRIMARY_SUMMARY, 11.5f)
             add(
-                MaterialButton(context).apply {
-                    text = "查看口径与标签说明"
-                    setOnClickListener {
-                        Dialogs.showDetails(
-                            requireActivity() as androidx.appcompat.app.AppCompatActivity,
-                            "口径与标签说明",
-                            ScreenHelpCopy.detailText(),
-                        )
-                    }
+                cardActionButton(context, "查看口径与标签说明") {
+                    Dialogs.showDetails(
+                        requireActivity() as androidx.appcompat.app.AppCompatActivity,
+                        "口径与标签说明",
+                        ScreenHelpCopy.detailText(),
+                    )
+                },
+            )
+            add(
+                cardActionButton(
+                    context,
+                    if (showAllCards) {
+                        "只留确定性卡片（隐藏低优先级卡）"
+                    } else {
+                        "显示全部卡片（快扫/深扫/晋级/搜索）"
+                    },
+                ) {
+                    context.getSharedPreferences("screen_ui", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("show_all_cards", !showAllCards)
+                        .apply()
+                    render()
                 },
             )
             container.addView(view)

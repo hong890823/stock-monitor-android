@@ -40,7 +40,7 @@ object EventCoil {
         val kind: String,
         val note: String,
         val brief: String,
-    )
+    ) : java.io.Serializable
 
     /**
      * 找到「利好落地 + 量价蓄势」就给一条观察注记；找不到返回 null。

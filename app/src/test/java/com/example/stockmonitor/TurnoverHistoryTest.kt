@@ -91,4 +91,15 @@ class TurnoverHistoryTest {
         assertEquals(16000.0, history[0], 0.001)
         assertTrue(history[1].isNaN())
     }
+
+    @Test
+    fun finalSampleMinuteRefusesBeforeCloseAndStampsCloseMinuteAfter() {
+        // 午休/盘前不是结算窗口：半日额不能钉成全天值（2026-11-30 修复回归）。
+        assertNull(TurnoverTracker.finalSampleMinute(morning(11 * 60 + 48)))
+        assertNull(TurnoverTracker.finalSampleMinute(morning(9 * 60)))
+        assertNull(TurnoverTracker.finalSampleMinute(morning(14 * 60 + 59)))
+        // 收盘后取 max(真实分钟, 900)。
+        assertEquals(905, TurnoverTracker.finalSampleMinute(morning(15 * 60 + 5)))
+        assertEquals(935, TurnoverTracker.finalSampleMinute(morning(15 * 60 + 35)))
+    }
 }

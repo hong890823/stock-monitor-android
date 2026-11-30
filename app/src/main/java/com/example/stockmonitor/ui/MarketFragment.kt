@@ -63,7 +63,9 @@ class MarketFragment : BaseFragment(R.layout.fragment_scroll) {
         UiKit.card(context, "📊 市场概览").apply {
             addText(
                 MarketSummary.overviewTitle(
-                    indexQuotes.map { it.second },
+                    // 名字用自选股里的短名（上证/创业/科创），与通知正文一致；
+                    // 新浪的「科创50」结尾是数字，直接拼点数会被读成 501355。
+                    indexQuotes.map { (item, quote) -> quote.copy(name = item.second) },
                     Repo.turnoverSnapshot,
                     includeTurnover = false,
                 ),
@@ -90,9 +92,10 @@ class MarketFragment : BaseFragment(R.layout.fragment_scroll) {
                 val notes = mutableListOf<String>()
                 notes.add(if (fromQuotes) "行情实时合计" else "${snapshot?.sampledAt} 采样")
                 val predicted = snapshot?.predictedFullDay
-                // 全天预估只在交易时段内提示；收盘后（含结算采样 ≥15:00）不再展示预估。
+                // 全天预估在当日 9:30–15:00 内提示（含午休——半天已过外推仍有效）；
+                // 收盘后（含结算采样 ≥15:00）成交额是确定值，不再展示预估。
                 if (predicted != null && predicted > 0 && snapshot.sampleMinute < 900 &&
-                    TradingCalendar.turnoverSlotMinute(TimeUtils.nowCalendar()) != null
+                    TradingCalendar.inTurnoverPredictWindow(TimeUtils.nowCalendar())
                 ) {
                     notes.add(String.format(Locale.CHINA, "全天预估约 %,.0f亿", predicted / 1e8))
                 }

@@ -27,6 +27,23 @@ class MarketSummaryBriefTest {
     )
 
     @Test
+    fun overviewTitleSeparatesPointsWhenIndexNameEndsInDigits() {
+        // 「科创50」以数字结尾：点数直接拼在名称后会被读成「501355」（2026-11-30 修复）。
+        val star = quote("sh000688", "科创50", 1.2).copy(price = 1354.68)
+        val overview = MarketSummary.overviewTitle(listOf(star), snapshot = null, includeTurnover = false)
+        assertTrue(overview.contains("科创50 1355"))
+        assertFalse(overview.contains("科创501355"))
+    }
+
+    @Test
+    fun overviewTitleKeepsCompactNamePointsJoinForPlainNames() {
+        // 名称不以数字结尾时保持紧凑拼接（上证/创业与通知正文同观感）。
+        val index = quote("sh000001", "上证指数", 0.4).copy(price = 3346.72)
+        val overview = MarketSummary.overviewTitle(listOf(index), snapshot = null, includeTurnover = false)
+        assertTrue(overview.contains("上证指数3347"))
+    }
+
+    @Test
     fun turnoverLinesSwitchToFullDayComparisonAfterClose() {
         // 收盘后当日累计就是全日数，对比口径要写「较昨日全日」，别让人以为半日比半日。
         val afterClose = MarketSummary.turnoverLines(

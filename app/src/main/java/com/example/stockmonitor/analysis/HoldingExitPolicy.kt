@@ -8,7 +8,7 @@ enum class HoldingExitStage(val label: String) {
     EXIT("退出优先"), DEEP_T("深套风险观察"), NOTICE("破位风险提示")
 }
 
-data class HoldingExitDecision(val stage: HoldingExitStage, val action: String)
+data class HoldingExitDecision(val stage: HoldingExitStage, val action: String) : java.io.Serializable
 
 object HoldingExitPolicy {
     const val BREAK_TOLERANCE = 0.005
