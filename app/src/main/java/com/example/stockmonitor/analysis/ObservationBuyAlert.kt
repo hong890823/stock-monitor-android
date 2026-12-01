@@ -27,15 +27,25 @@ object ObservationBuyAlert {
             current.structureQuality == com.example.stockmonitor.core.ObservationStructureQuality.POST_LIMIT_HIGH_HOLD ||
             current.entryConfirmationRounds >= ObservationPool.requiredConfirmationRounds(current))
 
-    fun title(candidate: ObservationCandidate, executionReady: Boolean = true): String =
+    fun title(
+        candidate: ObservationCandidate,
+        executionReady: Boolean = true,
+        name: String = candidate.name,
+    ): String =
         if (executionReady) {
-            "🟢 ${ObservationStage.BUY_CANDIDATE.label}｜${candidate.name}"
+            "🟢 ${ObservationStage.BUY_CANDIDATE.label}｜${displayName(candidate, name)}"
         } else {
-            "🟡 买点结构确认·执行条件待满足｜${candidate.name}"
+            "🟡 买点结构确认·执行条件待满足｜${displayName(candidate, name)}"
         }
 
-    fun body(candidate: ObservationCandidate): String = buildString {
-        append(candidate.code)
+    /** 通知正文优先用股票名称；候选名缺失或被写成代码时才退回代码。 */
+    private fun displayName(candidate: ObservationCandidate, name: String): String =
+        name.takeIf { it.isNotBlank() && it != candidate.code }
+            ?: candidate.name.takeIf { it.isNotBlank() && it != candidate.code }
+            ?: candidate.code
+
+    fun body(candidate: ObservationCandidate, name: String = candidate.name): String = buildString {
+        append(displayName(candidate, name))
         append("｜")
         append(
             if (WatchlistBuyCandidatePool.SOURCE in candidate.allSources) {
@@ -58,8 +68,9 @@ object ObservationBuyAlert {
         candidate: ObservationCandidate,
         guardedText: String,
         executionReady: Boolean = true,
+        name: String = candidate.name,
     ): String = buildString {
-        append(candidate.code)
+        append(displayName(candidate, name))
         append("｜")
         append(
             if (WatchlistBuyCandidatePool.SOURCE in candidate.allSources) {

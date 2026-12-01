@@ -100,6 +100,22 @@ class ObservationBuyAlertTest {
     }
 
     @Test
+    fun notificationShowsStockNameInsteadOfCode() {
+        val confirmed = candidate(ObservationStage.BUY_CANDIDATE)
+
+        // 标题与正文都只展示名称，不露出代码。
+        assertFalse(ObservationBuyAlert.title(confirmed).contains(confirmed.code))
+        assertFalse(ObservationBuyAlert.body(confirmed).contains(confirmed.code))
+        assertTrue(ObservationBuyAlert.title(confirmed).contains("浦发银行"))
+        assertTrue(ObservationBuyAlert.body(confirmed).startsWith("浦发银行"))
+        // 名称缺失或被写成代码时才退回代码，保证通知仍可辨识。
+        val nameMissing = confirmed.copy(name = "")
+        val nameIsCode = confirmed.copy(name = confirmed.code)
+        assertTrue(ObservationBuyAlert.body(nameMissing).startsWith(confirmed.code))
+        assertTrue(ObservationBuyAlert.body(nameIsCode).startsWith(confirmed.code))
+    }
+
+    @Test
     fun ordinaryThreeBoardCandidateCanAlertAfterTwoRounds() {
         val previous = candidate(ObservationStage.NEAR_ENTRY).copy(
             strategy = ObservationStrategy.LIMIT_UP_CONTINUATION,

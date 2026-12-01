@@ -4445,8 +4445,8 @@ class MonitorService : Service() {
             val posted = Notifier.tailObservation(
                 context = this,
                 id = NotificationIds.of(ALERT_ID_TAIL_OBSERVATION, candidate.code),
-                title = "⏰ 尾盘候选复核｜${candidate.name}",
-                text = ObservationBuyAlert.body(candidate, guarded.text) +
+                title = "⏰ 尾盘候选复核｜${alertDisplayName(candidate.code, candidate.name)}",
+                text = ObservationBuyAlert.body(candidate, guarded.text, name = alertDisplayName(candidate.code, candidate.name)) +
                     "｜资金：${fundFlow.evidence}；${fundFlow.reason}",
                 triggerType = "$TAIL_OBSERVATION_TRIGGER:$today:${candidate.code}",
             )
@@ -4576,8 +4576,8 @@ class MonitorService : Service() {
         val posted = Notifier.signal(
             this,
             NotificationIds.of(ALERT_ID_OBSERVATION_BUY, ObservationBuyAlert.alertKey(candidate)),
-            ObservationBuyAlert.title(candidate, executionReady),
-            ObservationBuyAlert.body(candidate, guardedBuy.text, executionReady) +
+            ObservationBuyAlert.title(candidate, executionReady, alertDisplayName(candidate.code, candidate.name)),
+            ObservationBuyAlert.body(candidate, guardedBuy.text, executionReady, alertDisplayName(candidate.code, candidate.name)) +
                 "｜资金：${fundFlow.evidence}；${fundFlow.reason}",
         )
         if (!posted) {
