@@ -980,13 +980,20 @@ object Dialogs {
             Toast.makeText(context, "当前没有可编辑的持仓股票", Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = portfolio.positions.map { position ->
+        // 与持仓页一致：按持仓占比（持仓市值 / 总资金）从大到小；没设总资金或没行情时按成本价/市值比较。
+        val sortedPositions = portfolio.positions.sortedByDescending { position ->
+            val price = Repo.quotes[position.code]?.price ?: position.cost
+            val value = position.quantity * price
+            val ratio = if (portfolio.totalCapital > 0) value / portfolio.totalCapital else value
+            ratio.takeIf { it.isFinite() } ?: 0.0
+        }
+        val labels = sortedPositions.map { position ->
             "${position.name}（${position.code}）｜${formatNumber(position.quantity)} 股｜成本 ${formatNumber(position.cost)}"
         }.toTypedArray()
         MaterialAlertDialogBuilder(context)
             .setTitle("编辑持仓")
             .setItems(labels) { _, index ->
-                val target = portfolio.positions[index]
+                val target = sortedPositions[index]
                 // 手工加过数量但没记批次的残股：T+1 一直按锁定算，提示补记入口。
                 val residual = target.quantity - store.tradeBook.lots
                     .filter { it.code == target.code }.sumOf { it.quantity }
