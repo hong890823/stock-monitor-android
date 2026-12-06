@@ -179,7 +179,14 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                         addText("还没有配置监控股票。先在「持仓设置」里追加股票，盘中每 30 分钟自动分析一次。")
                     } else if (results.isEmpty()) {
                         addText("等待盘中分析结果（每 30 分钟一个槽位，盘后保留最后一次结果）；也可点右上角「立即分析」。")
-                        portfolio.positions.forEach { position ->
+                        // 列表按持仓占比（持仓市值 / 总资金）从大到小；没设总资金时退回按市值比较，未持仓排在最后。
+                        portfolio.positions
+                            .sortedByDescending { position ->
+                                val value = position.quantity * (Repo.quotes[position.code]?.price ?: position.cost)
+                                val ratio = if (portfolio.totalCapital > 0) value / portfolio.totalCapital else value
+                                ratio.takeIf { it.isFinite() } ?: 0.0
+                            }
+                            .forEach { position ->
                             val quote = Repo.quotes[position.code]
                             val technicalTrend = Repo.technicalTrendSnapshots[position.code]
                             val row = UiKit.expandableQuoteRow(
@@ -212,7 +219,14 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                             add(row.view)
                         }
                     } else {
-                        PortfolioAnalysis.priorityOrdered(results).forEach { result ->
+                        // 持仓页列表按持仓占比从大到小，与风险优先级无关；
+                        // 占比缺失（未设总资金）时退回按市值比较，同占比保留原先的优先级顺序。
+                        results
+                            .sortedWith(
+                                compareByDescending<PositionResult> { it.positionPct?.takeIf { pct -> pct.isFinite() } }
+                                    .thenByDescending { it.marketValue.takeIf { v -> v.isFinite() } ?: 0.0 },
+                            )
+                            .forEach { result ->
                             val swing = swingPlan?.rows?.firstOrNull { it.code == result.code }
                             val technicalTrend = Repo.technicalTrendSnapshots[result.code]
                             val positionText =
