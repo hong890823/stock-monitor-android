@@ -90,6 +90,31 @@ class Store(
             prefs.edit().putString(KEY_POSITION_ALLOCATIONS, PositionAllocationJson.encode(sanitized)).apply()
         }
 
+    /**
+     * 每日收盘后生成的系统分仓建议；未手动设置分仓的持仓按这份建议自动生效。
+     * 建议只存底仓目标股数，滚动仓仍由当前持仓派生。
+     */
+    var positionAllocationSuggestions: Map<String, PositionAllocationSuggestion>
+        get() = runCatching {
+            PositionAllocationSuggestionJson.decode(
+                prefs.getString(KEY_POSITION_ALLOCATION_SUGGESTIONS, null),
+            )
+        }.getOrElse {
+            // 建议损坏时按无建议处理，下次收盘会重新生成；不影响用户手动配置。
+            emptyMap()
+        }
+        set(value) {
+            val sanitized = value
+                .filterKeys { it.isNotBlank() }
+                .toSortedMap()
+            prefs.edit()
+                .putString(
+                    KEY_POSITION_ALLOCATION_SUGGESTIONS,
+                    PositionAllocationSuggestionJson.encode(sanitized),
+                )
+                .apply()
+        }
+
     /** ETF 份额日史（EtfFlowTracker 落盘）：供「份额较上个交易日」对比，重启不丢基线。 */
     var etfShareHistory: Map<String, List<EtfSharePoint>>
         get() = runCatching { EtfFlowJson.decode(prefs.getString(KEY_ETF_SHARE_HISTORY, null)) }
@@ -812,6 +837,7 @@ class Store(
         private const val KEY_WATCHLIST = "watchlist"
         private const val KEY_PORTFOLIO = "portfolio"
         private const val KEY_POSITION_ALLOCATIONS = "position_allocations"
+        private const val KEY_POSITION_ALLOCATION_SUGGESTIONS = "position_allocation_suggestions"
         private const val KEY_ETF_SHARE_HISTORY = "etf_share_history"
         private const val KEY_INTRADAY_ADDITION_STATES = "intraday_addition_states"
         private const val KEY_INDICATOR_STATE = "indicator_state"

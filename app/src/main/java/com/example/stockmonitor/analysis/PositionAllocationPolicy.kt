@@ -3,6 +3,8 @@ package com.example.stockmonitor.analysis
 import com.example.stockmonitor.core.Position
 import com.example.stockmonitor.core.PositionAllocationConfig
 import com.example.stockmonitor.core.PositionAllocationMode
+import com.example.stockmonitor.core.PositionAllocationSuggestion
+import kotlin.math.abs
 
 data class PositionAllocation(
     val totalQuantity: Double,
@@ -23,7 +25,64 @@ data class PositionAllocation(
         }
 }
 
+enum class PositionAllocationSource {
+    MANUAL,
+    DAILY_SUGGESTION,
+    NONE,
+}
+
+/**
+ * 最终生效的分仓口径：手动配置优先；未配置时使用每日收盘生成的系统建议。
+ * [suggestion] 同时保留下来，供界面显示日期、依据和「手动值偏离建议」提示。
+ */
+data class ResolvedPositionAllocation(
+    val allocation: PositionAllocation,
+    val source: PositionAllocationSource,
+    val suggestion: PositionAllocationSuggestion? = null,
+) {
+    val displayText: String
+        get() = when (source) {
+            PositionAllocationSource.MANUAL -> allocation.displayText + "（手动设置）"
+            PositionAllocationSource.DAILY_SUGGESTION ->
+                allocation.displayText + (suggestion?.let { "（系统建议，${it.computedDate} 收盘）" } ?: "（系统建议）")
+            PositionAllocationSource.NONE -> allocation.displayText
+        }
+
+    /** 手动底仓与建议底仓相差至少一手时，提示偏离，但不改手动值。 */
+    val manualDeviationText: String?
+        get() {
+            if (source != PositionAllocationSource.MANUAL) return null
+            val manualBase = allocation.baseQuantityTarget ?: return null
+            val suggestedBase = suggestion?.baseQuantityTarget ?: return null
+            if (abs(manualBase - suggestedBase) < 100.0) return null
+            return "系统建议底仓 ${formatAllocationShares(suggestedBase)} 股"
+        }
+}
+
 object PositionAllocationPolicy {
+    /** 手动配置优先；没有手动配置时，系统建议自动生效。 */
+    fun effectiveConfig(
+        manual: PositionAllocationConfig?,
+        suggestion: PositionAllocationSuggestion?,
+    ): PositionAllocationConfig? = manual ?: suggestion?.toConfig()
+
+    fun resolve(
+        position: Position,
+        manual: PositionAllocationConfig?,
+        suggestion: PositionAllocationSuggestion?,
+    ): ResolvedPositionAllocation {
+        val source = when {
+            manual != null -> PositionAllocationSource.MANUAL
+            suggestion != null -> PositionAllocationSource.DAILY_SUGGESTION
+            else -> PositionAllocationSource.NONE
+        }
+        return ResolvedPositionAllocation(
+            allocation = derive(position, effectiveConfig(manual, suggestion)),
+            source = source,
+            suggestion = suggestion,
+        )
+    }
+
     fun derive(position: Position, config: PositionAllocationConfig?): PositionAllocation {
         val total = position.quantity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         if (config == null) {

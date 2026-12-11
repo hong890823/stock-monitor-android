@@ -4,6 +4,7 @@ import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.core.Portfolio
 import com.example.stockmonitor.core.Position
 import com.example.stockmonitor.core.PositionAllocationConfig
+import com.example.stockmonitor.core.PositionAllocationSuggestion
 import com.example.stockmonitor.core.Quote
 import com.example.stockmonitor.core.RowSnapshot
 import com.example.stockmonitor.core.TradeBook
@@ -1047,6 +1048,8 @@ object PortfolioAnalysis {
         /** 分歧期状态（模块 A/B）：透传给操作建议的矩阵提示。 */
         divergence: DivergenceCycleState? = null,
         positionAllocations: Map<String, PositionAllocationConfig> = emptyMap(),
+        /** 每日收盘生成的系统建议；未手动配置分仓时自动生效。 */
+        positionAllocationSuggestions: Map<String, PositionAllocationSuggestion> = emptyMap(),
         /** 期望参与分析的持仓数（数量 > 0）；results 少于它说明有股票分析失败。 */
         expectedPositionCount: Int = results.count { it.quantity.isFinite() && it.quantity > 0 },
         /** 分析失败的持仓名称（可选），用于报告点名披露缺口。 */
@@ -1158,10 +1161,13 @@ object PortfolioAnalysis {
                     "（较前一日 ${String.format(Locale.CHINA, "%+.2f%%", result.changePct)}$dayText）｜$positionText$pctText"
             )
             lines.add(
-                "分仓：${PositionAllocationPolicy.derive(
+                "分仓：${PositionAllocationPolicy.resolve(
                     Position(result.code, result.name, result.quantity, result.cost),
                     positionAllocations[result.code],
-                ).displayText}"
+                    positionAllocationSuggestions[result.code],
+                ).let { resolved ->
+                    resolved.displayText + resolved.manualDeviationText?.let { "（$it）" }.orEmpty()
+                }}"
             )
             lines.add(
                 "${result.sectorNote ?: "板块归属暂缺"}｜入场：${swing?.status?.label ?: result.entrySetup.conciseText()}"

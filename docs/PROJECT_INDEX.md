@@ -113,15 +113,16 @@ Repo 中的缓存、分析报告和只读数据工具
 
 ### 底仓、滚动仓与风险观察仓
 
-- `core/PositionAllocation.kt`：分仓模式、固定底仓目标和独立 JSON 编解码；配置损坏时由 `Store` 保留原始值，不静默覆盖。
-- `analysis/PositionAllocationPolicy.kt`：按当前实时持仓数量派生底仓、滚动仓和风险观察仓；清仓只让显示数量归零，不删除底仓目标。
-- `analysis/PositionAllocationRecommendationPolicy.kt`：结合基本面健康等级、技术评分/趋势、单股集中度和数据缺口生成可解释的默认分仓建议；建议不写入配置。
-- `core/Store.kt`：`positionAllocations` 独立于 `Portfolio.positions` 持久化，避免把易过期的实时分仓数量重复存储。
-- `ui/Dialogs.kt`：设置普通模式或风险观察模式，以及固定底仓目标；未配置时预填系统建议并显示建议依据，用户确认后才保存。
-- `ui/PortfolioFragment.kt`：持仓设置、单股摘要和详情展示分仓结果；未配置股票同时显示系统建议。
-- `analysis/PortfolioAnalysis.kt`、`monitor/MonitorService.kt`：把同一分仓口径写入持仓长报告，供报告页和 AI 工具读取。
+- `core/PositionAllocation.kt`：分仓模式、固定底仓目标、每日建议（`PositionAllocationSuggestion`）和独立 JSON 编解码；配置/建议损坏时只跳过坏条目，不静默覆盖用户设置。
+- `analysis/PositionAllocationPolicy.kt`：按当前实时持仓数量派生底仓、滚动仓和风险观察仓；`effectiveConfig` 手动配置优先、未配置时系统建议自动生效；清仓只让显示数量归零，不删除底仓目标。
+- `analysis/PositionAllocationRecommendationPolicy.kt`：基本面健康等级定基准（数据缺失时按 45% 起步，保证每只持仓都有默认分仓），大盘/板块环境和技术趋势只调整一档，单日底仓比例最多变动 10 个百分点。
+- `analysis/PositionAllocationDailyPolicy.kt`：把一次测算固化成带日期的建议；同一天重跑时沿用前一日比例作为限幅基准，避免拿自己当基准。
+- `core/Store.kt`：`positionAllocations`（手动）与 `positionAllocationSuggestions`（每日建议）分开持久化；滚动仓仍从当前持仓派生，不重复存易过期数量。
+- `monitor/HoldingAnalyzer.kt`：收盘复盘统一刷新每日建议；盘中只对新持仓补建，不反复改写。`analysis/PortfolioAnalysis.kt` 与 AI 工具读取同一份生效口径。
+- `ui/Dialogs.kt`：设置普通模式或风险观察模式，以及固定底仓目标；未配置时预填当天系统建议并显示日期与依据，手动保存后以手动值为准。
+- `ui/PortfolioFragment.kt`：持仓设置、单股摘要和详情显示「底仓/滚动仓（系统建议，某日收盘）」；手动值偏离建议时并排提示，但不自动改写。
 
-分仓已接入 Android 盘中普通做T的最终数量校验：滚动容量按底仓目标与今日可卖量共同封顶；风险处置仍可独立涉及底仓。T+1 仍由 `TradeLotLedger` 决定。
+未手动设置分仓的持仓，系统建议每日收盘后更新一次、次一交易日沿用，并自动参与盘中做T容量与风险处置口径；手动配置始终优先。滚动容量仍按底仓目标与今日可卖量共同封顶，T+1 由 `TradeLotLedger` 决定。
 
 实现范围与延期项见 [盘中提醒分仓约束与 Android/mac 一致性](2026-11-17-intraday-allocation-and-cross-platform-backlog.md)：记录北方稀土案例的证据边界、分仓容量、风险确认、板块联动和通知连续性；文档不替代当前策略。
 

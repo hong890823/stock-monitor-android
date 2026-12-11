@@ -1075,13 +1075,18 @@ object Dialogs {
             Toast.makeText(context, "当前没有可配置分仓的股票", Toast.LENGTH_SHORT).show()
             return
         }
+        val suggestions = store.positionAllocationSuggestions
         val labels = positions.map { position ->
             val config = store.positionAllocations[position.code]
-            val recommendation = positionAllocationRecommendation(store, position)
+            val suggestion = suggestions[position.code]
             val mode = when (config?.mode) {
                 PositionAllocationMode.RISK_OBSERVATION -> "风险观察"
                 PositionAllocationMode.NORMAL -> "普通"
-                null -> "未设置｜建议 ${recommendation.summary}"
+                null -> if (suggestion != null) {
+                    "系统建议（自动生效）｜${suggestion.summary}"
+                } else {
+                    "系统建议待生成"
+                }
             }
             "${position.name}（${position.code}）｜$mode"
         }.toTypedArray()
@@ -1090,23 +1095,41 @@ object Dialogs {
             .setItems(labels) { _, index ->
                 val position = positions[index]
                 val current = store.positionAllocations[position.code]
+                val suggestion = suggestions[position.code]
                 val recommendation = positionAllocationRecommendation(store, position)
                 val recommendationText = buildString {
-                    append("系统建议：${recommendation.summary}（置信度 ${recommendation.confidence}%）。")
-                    recommendation.reasons.takeIf { it.isNotEmpty() }?.let {
-                        append("依据：${it.joinToString("；")}")
+                    if (suggestion != null) {
+                        append("系统建议：${suggestion.summary}（置信度 ${suggestion.confidence}%）。")
+                        suggestion.reasons.takeIf { it.isNotEmpty() }?.let {
+                            append("依据：${it.joinToString("；")}")
+                        }
+                        suggestion.dataGaps.takeIf { it.isNotEmpty() }?.let {
+                            append("数据缺口：${it.joinToString("、")}。")
+                        }
+                        current?.baseQuantityTarget?.let { manual ->
+                            if (kotlin.math.abs(manual - suggestion.baseQuantityTarget) >= 100.0) {
+                                append("当前手动底仓 $manual 股，已偏离建议。")
+                            }
+                        }
+                    } else {
+                        append("系统建议：${recommendation.summary}（置信度 ${recommendation.confidence}%）。")
+                        recommendation.reasons.takeIf { it.isNotEmpty() }?.let {
+                            append("依据：${it.joinToString("；")}")
+                        }
+                        recommendation.dataGaps.takeIf { it.isNotEmpty() }?.let {
+                            append("数据缺口：${it.joinToString("、")}。")
+                        }
+                        append("尚未生成每日建议，收盘复盘后会自动补上。")
                     }
-                    recommendation.dataGaps.takeIf { it.isNotEmpty() }?.let {
-                        append("数据缺口：${it.joinToString("、")}。")
-                    }
-                    append("系统建议只作参考，不会自动覆盖已保存的手动设置；点击确定后才会保存当前表单值。")
+                    append("系统建议每天收盘后更新一次、次一交易日沿用；未手动设置时自动生效。")
+                    append("手动保存后以手动值为准，不会覆盖已保存的配置。")
                 }
                 input(
                     context,
                     "设置 ${position.name} 的分仓",
                     "普通模式按当前数量派生底仓和滚动仓；风险观察模式把当前数量列入风险观察仓，" +
-                        "不预设后续买回数量。技术趋势只影响操作谨慎度，不会自动改写已确认的底仓计划；" +
-                        "风险观察与持有价值判断分开复核。T+1 可卖数量仍以交易账本为准。\n\n$recommendationText",
+                        "不预设后续买回数量。未手动设置时，系统建议每日收盘后更新一次并自动生效；" +
+                        "手动保存后以手动值为准。风险观察与持有价值判断分开复核，T+1 可卖数量仍以交易账本为准。\n\n$recommendationText",
                     listOf(
                         Field(
                             "分仓模式",
@@ -1125,11 +1148,13 @@ object Dialogs {
                         Field(
                             "固定底仓目标（股）",
                             current?.baseQuantityTarget?.let(::formatNumber)
+                                ?: suggestion?.baseQuantityTarget?.let(::formatNumber)
                                 ?: recommendation.recommendedBaseQuantity?.let(::formatNumber).orEmpty(),
                             numeric = true,
-                            action = recommendation.recommendedBaseQuantity?.let { suggestedQuantity ->
-                                FieldAction("填入建议") { formatNumber(suggestedQuantity) }
-                            },
+                            action = (suggestion?.baseQuantityTarget ?: recommendation.recommendedBaseQuantity)
+                                ?.let { suggestedQuantity ->
+                                    FieldAction("填入建议") { formatNumber(suggestedQuantity) }
+                                },
                         ),
                     ),
                 ) { values ->
@@ -1179,6 +1204,8 @@ object Dialogs {
                 fundamentalLevel = fundamental?.level,
                 positionPct = positionPct,
                 maxPositionPct = store.portfolio.maxPositionPct,
+                marketRegime = Repo.marketState?.regime,
+                sectorRegime = Repo.sectorContexts[position.code]?.state?.regime,
             ),
         )
     }

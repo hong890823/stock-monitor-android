@@ -293,7 +293,7 @@ object TradeNotification {
         return when (val config = input.positionAllocation) {
             null -> "分仓尚未配置。"
             else -> if (config.mode == com.example.stockmonitor.core.PositionAllocationMode.NORMAL) {
-                "已确认底仓目标${config.baseQuantityTarget.toLong()}股。"
+                "底仓目标${config.baseQuantityTarget.toLong()}股。"
             } else {
                 "当前为风险观察分仓，未预设底仓与滚动仓比例。"
             }

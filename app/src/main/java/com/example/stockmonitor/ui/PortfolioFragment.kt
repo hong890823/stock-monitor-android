@@ -13,8 +13,6 @@ import android.widget.LinearLayout
 import com.example.stockmonitor.R
 import com.example.stockmonitor.analysis.PositionResult
 import com.example.stockmonitor.analysis.PositionAllocationPolicy
-import com.example.stockmonitor.analysis.PositionAllocationRecommendationInput
-import com.example.stockmonitor.analysis.PositionAllocationRecommendationPolicy
 import com.example.stockmonitor.analysis.TechnicalTrendSnapshot
 import com.example.stockmonitor.analysis.FundFlowDisplayPolicy
 import com.example.stockmonitor.analysis.VolumePrice
@@ -23,6 +21,7 @@ import com.example.stockmonitor.core.LeaderStrengthTracker
 import com.example.stockmonitor.core.Position
 import com.example.stockmonitor.core.HoldingStyle
 import com.example.stockmonitor.core.Quote
+import com.example.stockmonitor.core.PositionAllocationSuggestion
 import com.example.stockmonitor.core.SectorLeaders
 import com.example.stockmonitor.core.Store
 import com.example.stockmonitor.core.TradeLotLedger
@@ -40,6 +39,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
             val store = Store(context)
             val portfolio = store.portfolio
             val positionAllocations = store.positionAllocations
+            val allocationSuggestions = store.positionAllocationSuggestions
             val tradeBook = store.tradeBook
             val tradeAvailability = TradeLotLedger.availability(
                 tradeBook,
@@ -89,8 +89,8 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                 addKeyValue("监控股票", "${portfolio.positions.size} 只")
                 addKeyValue(
                     "分仓配置",
-                    "${portfolio.positions.count { positionAllocations.containsKey(it.code) }}/${portfolio.positions.size} 只",
-                    note = "分仓数量按当前持仓动态派生；未设置的股票暂列观察。",
+                    "${portfolio.positions.count { positionAllocations.containsKey(it.code) }}/${portfolio.positions.size} 只手动",
+                    note = "未手动设置的持仓按系统建议自动生效；建议每天收盘后更新一次，次一交易日沿用。",
                 )
                 addKeyValue(
                     "T+1 可卖",
@@ -140,14 +140,18 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                         })
                     },
                 )
-                // 未配置分仓时普通做 T 只给观察、不给股数；不提示的话用户会以为提醒坏了。
-                val unallocated = portfolio.positions.count {
-                    it.quantity.isFinite() && it.quantity > 0 && positionAllocations[it.code] == null
+                // 系统建议还没生成时普通做 T 仍只给观察；提示用户等收盘建议或手动设置。
+                val unsuggested = portfolio.positions.count {
+                    it.quantity.isFinite() && it.quantity > 0 &&
+                        PositionAllocationPolicy.effectiveConfig(
+                            positionAllocations[it.code],
+                            allocationSuggestions[it.code],
+                        ) == null
                 }
-                if (unallocated > 0) {
+                if (unsuggested > 0) {
                     addText(
-                        "有 $unallocated 只持仓未配置分仓：盘中做 T 只提示观察、不计算股数。" +
-                            "点「设置分仓」可采用系统建议。",
+                        "有 $unsuggested 只持仓暂无分仓建议：盘中做 T 只提示观察、不计算股数。" +
+                            "系统建议在收盘复盘后生成；也可点「设置分仓」手动指定。",
                         11.5f,
                     )
                 }
@@ -197,7 +201,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                                     price = quote?.let { String.format(Locale.CHINA, "%.2f", it.price) } ?: "—",
                                     changePct = quote?.changePct ?: Double.NaN,
                                     summary = portfolioSummary(
-                                        positionText = positionSummary(position, quote?.price, positionAllocations, store),
+                                        positionText = positionSummary(position, quote?.price, positionAllocations, allocationSuggestions),
                                         fundFlow = currentFundFlowSummary(position.code),
                                         technicalTrend = technicalTrend,
                                         adviceText = dailyAdviceText(store, position.code),
@@ -208,6 +212,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                                         technicalTrend,
                                         dailyAdviceText(store, position.code),
                                         positionAllocations,
+                                        allocationSuggestions,
                                     ),
                                     onExpansionChanged = {
                                         setSecondaryExpanded(
@@ -233,7 +238,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                                 if (result.quantity > 0) {
                                     String.format(Locale.CHINA, "持仓 %.0f 股｜成本 %.2f", result.quantity, result.cost) +
                                         floatingPnlSuffix(result.cost, result.price) +
-                                        "｜分仓：${allocationText(result, positionAllocations)}"
+                                        "｜分仓：${allocationText(result, positionAllocations, allocationSuggestions)}"
                                 } else {
                                     "未持仓观察"
                                 }
@@ -261,6 +266,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
                                         technicalTrend = technicalTrend,
                                         adviceText = dailyAdviceText(store, result.code),
                                         positionAllocations = positionAllocations,
+                                        positionAllocationSuggestions = allocationSuggestions,
                                     ),
                                     onExpansionChanged = {
                                         setSecondaryExpanded(
@@ -457,49 +463,25 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
         position: Position,
         price: Double? = null,
         allocations: Map<String, com.example.stockmonitor.core.PositionAllocationConfig> = emptyMap(),
-        store: Store? = null,
-    ): String =
-        if (position.quantity > 0) {
+        suggestions: Map<String, PositionAllocationSuggestion> = emptyMap(),
+    ): String {
+        val resolved = PositionAllocationPolicy.resolve(
+            position,
+            allocations[position.code],
+            suggestions[position.code],
+        )
+        val allocationText = resolved.displayText +
+            resolved.manualDeviationText?.let { "｜$it" }.orEmpty()
+        return if (position.quantity > 0) {
             String.format(
                 Locale.CHINA,
                 "持仓 %.0f 股｜成本 %.2f",
                 position.quantity,
                 position.cost,
-            ) + floatingPnlSuffix(position.cost, price) +
-                "｜分仓：${PositionAllocationPolicy.derive(position, allocations[position.code]).displayText}" +
-                allocationRecommendationSuffix(position, price, allocations, store)
+            ) + floatingPnlSuffix(position.cost, price) + "｜分仓：$allocationText"
         } else {
-            "未持仓观察｜分仓：${PositionAllocationPolicy.derive(position, allocations[position.code]).displayText}"
+            "未持仓观察｜分仓：$allocationText"
         }
-
-    private fun allocationRecommendationSuffix(
-        position: Position,
-        price: Double?,
-        allocations: Map<String, com.example.stockmonitor.core.PositionAllocationConfig>,
-        store: Store?,
-    ): String {
-        if (allocations.containsKey(position.code) || store == null) return ""
-        val technical = Repo.technicalTrendSnapshots[position.code]
-        val fundamental = Repo.fundamentalHealth[position.code]?.health
-        val positionPct = if (
-            price != null && price.isFinite() && price > 0.0 && store.portfolio.totalCapital > 0.0
-        ) {
-            position.quantity * price / store.portfolio.totalCapital * 100.0
-        } else {
-            null
-        }
-        val recommendation = PositionAllocationRecommendationPolicy.recommend(
-            PositionAllocationRecommendationInput(
-                quantity = position.quantity,
-                technicalScore = technical?.technicalScore,
-                technicalAllowsAdd = technical?.allowsAddPosition,
-                trendWeak = technical?.trendWeak == true,
-                fundamentalLevel = fundamental?.level,
-                positionPct = positionPct,
-                maxPositionPct = store.portfolio.maxPositionPct,
-            ),
-        )
-        return "｜建议：${recommendation.summary}"
     }
 
     /** 摘要行直接给浮盈亏百分比，免去心算成本差；行情缺失时不拼。 */
@@ -565,7 +547,13 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
         technicalTrend: TechnicalTrendSnapshot?,
         adviceText: String? = null,
         allocations: Map<String, com.example.stockmonitor.core.PositionAllocationConfig> = emptyMap(),
+        suggestions: Map<String, PositionAllocationSuggestion> = emptyMap(),
     ): List<UiKit.DetailRow> {
+        val resolvedAllocation = PositionAllocationPolicy.resolve(
+            position,
+            allocations[position.code],
+            suggestions[position.code],
+        )
         val mergedAdvice = HoldingAdvicePolicy
             .mergedAdvice(position, quote, technicalTrend, Repo.fundFlowHistory[position.code].orEmpty().lastOrNull())
         val mainForce = FundFlowDisplayPolicy.mainForceDirection(
@@ -581,8 +569,18 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
         adviceText?.let { UiKit.DetailRow("今日建议计划", it, dividerAfter = true) },
         UiKit.DetailRow(
             "分仓",
-            PositionAllocationPolicy.derive(position, allocations[position.code]).displayText,
+            resolvedAllocation.displayText +
+                resolvedAllocation.manualDeviationText?.let { "｜$it" }.orEmpty(),
         ),
+        resolvedAllocation.suggestion?.let { suggestion ->
+            UiKit.DetailRow(
+                "分仓依据",
+                suggestion.reasons.firstOrNull().orEmpty() +
+                    suggestion.dataGaps.takeIf { it.isNotEmpty() }
+                        ?.let { "｜数据缺口：${it.joinToString("、")}" }
+                        .orEmpty(),
+            )
+        },
         UiKit.DetailRow(
             "纪律止损",
             disciplineStopText(
@@ -646,6 +644,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
         technicalTrend: TechnicalTrendSnapshot?,
         adviceText: String? = null,
         positionAllocations: Map<String, com.example.stockmonitor.core.PositionAllocationConfig> = emptyMap(),
+        positionAllocationSuggestions: Map<String, PositionAllocationSuggestion> = emptyMap(),
     ): List<UiKit.DetailRow> {
         val pct = result.positionPct?.let { String.format(Locale.CHINA, "，占总资金 %.1f%%", it) } ?: ""
         val mainForce = FundFlowDisplayPolicy.mainForceDirection(
@@ -669,7 +668,7 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
             adviceText?.let { UiKit.DetailRow("今日建议计划", it, dividerAfter = true) },
             UiKit.DetailRow(
                 "分仓",
-                allocationText(result, positionAllocations),
+                allocationText(result, positionAllocations, positionAllocationSuggestions),
             ),
             UiKit.DetailRow("状态", "${result.exitDecision?.stage?.label ?: result.signal}$pct"),
             technicalTrend?.let {
@@ -721,22 +720,17 @@ class PortfolioFragment : BaseFragment(R.layout.fragment_scroll) {
     private fun allocationText(
         result: PositionResult,
         allocations: Map<String, com.example.stockmonitor.core.PositionAllocationConfig>,
+        suggestions: Map<String, PositionAllocationSuggestion> = emptyMap(),
     ): String {
         val position = Position(result.code, result.name, result.quantity, result.cost)
-        val allocation = PositionAllocationPolicy.derive(position, allocations[result.code])
-        if (allocations.containsKey(result.code)) return allocation.displayText
-        val recommendation = PositionAllocationRecommendationPolicy.recommend(
-            PositionAllocationRecommendationInput(
-                quantity = result.quantity,
-                technicalScore = result.score,
-                technicalAllowsAdd = result.trendAssessment?.allowsAddPosition,
-                trendWeak = result.entrySetup.trendWeak || result.trendAssessment?.riskOnly == true,
-                majorTrend = result.trendAssessment?.major,
-                fundamentalLevel = result.fundamentalHealth?.level,
-                positionPct = result.positionPct,
-            ),
-        )
-        return "${allocation.displayText}｜建议：${recommendation.summary}"
+        val resolved = PositionAllocationPolicy.resolve(position, allocations[result.code], suggestions[result.code])
+        return resolved.displayText +
+            resolved.manualDeviationText?.let { "｜$it" }.orEmpty() +
+            if (resolved.suggestion == null && allocations[result.code] == null) {
+                "｜系统建议待收盘生成"
+            } else {
+                ""
+            }
     }
 
     /** 筹码行：获利盘/压力位/近20日浮盈 + 上方套牢副行；数据不足（旧缓存/缺行情）不占一行。 */

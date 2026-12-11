@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.example.stockmonitor.analysis.DailyReview
+import com.example.stockmonitor.analysis.PositionAllocationPolicy
 import com.example.stockmonitor.analysis.AccelerationPolicy
 import com.example.stockmonitor.analysis.AdviceDirection
 import com.example.stockmonitor.analysis.AdviceKind
@@ -2607,6 +2608,9 @@ class MonitorService : Service() {
             intradayAdditionSampleDay = today
         }
         val levels = Repo.portfolioResults.associateBy { it.code }
+        // 手动配置优先；未配置时用每日收盘生成的系统建议。整轮读一次，避免 15 秒 tick 里逐股解析 JSON。
+        val manualAllocations = store.positionAllocations
+        val allocationSuggestions = store.positionAllocationSuggestions
         val holdings = levels.values.toList()
         val holdingCount = holdings.size
         val systemicRisk = holdingCount > 0 && (
@@ -2823,7 +2827,10 @@ class MonitorService : Service() {
                     initialEntryPct = portfolio.initialEntryPct,
                     maxPositionPct = portfolio.maxPositionPct,
                     sellableQuantity = availabilityByCode[position.code]?.actionableSellableToday,
-                    positionAllocation = store.positionAllocations[position.code],
+                    positionAllocation = PositionAllocationPolicy.effectiveConfig(
+                        manualAllocations[position.code],
+                        allocationSuggestions[position.code],
+                    ),
                     lockedQuantity = availabilityByCode[position.code]?.lockedToday ?: 0.0,
                     untrackedQuantity = availabilityByCode[position.code]?.untrackedQuantity ?: 0.0,
                     ledgerConsistent = availabilityByCode[position.code]?.ledgerConsistent ?: false,
@@ -5380,6 +5387,8 @@ class MonitorService : Service() {
             }
             Repo.portfolioSwing = swingPlan
             Repo.portfolioResults = results
+            // 首次补建系统分仓建议；已有建议不在盘中改写，等收盘复盘统一刷新。
+            HoldingAnalyzer.ensureInitialAllocationSuggestions(store, results, portfolio, market)
             // 结果落盘（缓存）：重启恢复用；写失败不阻塞主流程，下次分析再写。
             store.portfolioResults = com.example.stockmonitor.core.PositionResultsCache.encode(results)
             results.forEach { result ->
@@ -5446,6 +5455,7 @@ class MonitorService : Service() {
                     ),
                     strongContinuationEvents = Repo.strongContinuationEvents.filter { it.date == TimeUtils.todayText() },
                     positionAllocations = store.positionAllocations,
+                    positionAllocationSuggestions = store.positionAllocationSuggestions,
                     expectedPositionCount = portfolio.positions.count {
                         it.quantity.isFinite() && it.quantity > 0
                     },

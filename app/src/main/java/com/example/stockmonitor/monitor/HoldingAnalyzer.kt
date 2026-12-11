@@ -18,6 +18,9 @@ import com.example.stockmonitor.analysis.MarketTimingContext
 import com.example.stockmonitor.analysis.MultiTimeframeTrend
 import com.example.stockmonitor.analysis.ObservationEntryPolicy
 import com.example.stockmonitor.analysis.PortfolioAnalysis
+import com.example.stockmonitor.analysis.PositionAllocationDailyPolicy
+import com.example.stockmonitor.analysis.PositionAllocationRecommendationInput
+import com.example.stockmonitor.analysis.PositionAllocationRecommendationPolicy
 import com.example.stockmonitor.analysis.PositionResult
 import com.example.stockmonitor.analysis.StockAnalysis
 import com.example.stockmonitor.analysis.TimeUtils
@@ -286,6 +289,97 @@ object HoldingAnalyzer {
     }
 
     /**
+     * 首次补建系统分仓建议：只给还没有建议的持仓补一份，盘中运行也不会每天反复改写。
+     * 正常情况下建议由收盘复盘统一刷新；这里只解决「新加持仓 / 首装应用还没到 16:00」的空窗。
+     */
+    @Synchronized
+    fun ensureInitialAllocationSuggestions(
+        store: Store,
+        results: List<PositionResult>,
+        portfolio: Portfolio,
+        market: MarketState,
+    ) {
+        val existing = store.positionAllocationSuggestions
+        val missing = results.filter { it.quantity.isFinite() && it.quantity > 0 && existing[it.code] == null }
+        if (missing.isEmpty()) return
+        val today = TimeUtils.todayText()
+        val updated = existing.toMutableMap()
+        missing.forEach { result ->
+            buildAllocationSuggestion(result, portfolio, market, today, prior = null)
+                ?.let { updated[result.code] = it }
+        }
+        val held = portfolio.positions
+            .filter { it.quantity.isFinite() && it.quantity > 0 }
+            .map { it.code }
+            .toSet()
+        updated.keys.retainAll(held)
+        store.positionAllocationSuggestions = updated
+    }
+
+    /**
+     * 收盘后刷新全部建议：一天只动一次，次日沿用；盘中只读不写。
+     * 某只持仓分析失败时保留上一份建议，不拿缺数据的仓位硬算。
+     */
+    @Synchronized
+    fun refreshDailyAllocationSuggestions(
+        store: Store,
+        results: List<PositionResult>,
+        portfolio: Portfolio,
+        market: MarketState,
+    ) {
+        val existing = store.positionAllocationSuggestions
+        if (results.none { it.quantity.isFinite() && it.quantity > 0 }) return
+        val today = TimeUtils.todayText()
+        val updated = existing.toMutableMap()
+        results.filter { it.quantity.isFinite() && it.quantity > 0 }.forEach { result ->
+            val prior = PositionAllocationDailyPolicy.priorRatioFor(today, existing[result.code])
+            buildAllocationSuggestion(result, portfolio, market, today, prior)
+                ?.let { updated[result.code] = it }
+        }
+        val held = portfolio.positions
+            .filter { it.quantity.isFinite() && it.quantity > 0 }
+            .map { it.code }
+            .toSet()
+        updated.keys.retainAll(held)
+        store.positionAllocationSuggestions = updated
+    }
+
+    private fun buildAllocationSuggestion(
+        result: PositionResult,
+        portfolio: Portfolio,
+        market: MarketState,
+        date: String,
+        prior: Double?,
+    ): com.example.stockmonitor.core.PositionAllocationSuggestion? {
+        val technical = Repo.technicalTrendSnapshots[result.code]
+        val recommendation = PositionAllocationRecommendationPolicy.recommend(
+            PositionAllocationRecommendationInput(
+                quantity = result.quantity,
+                technicalScore = technical?.technicalScore ?: result.score,
+                technicalAllowsAdd = result.trendAssessment?.allowsAddPosition
+                    ?: technical?.allowsAddPosition,
+                trendWeak = result.entrySetup.trendWeak ||
+                    result.trendAssessment?.riskOnly == true ||
+                    technical?.trendWeak == true,
+                majorTrend = result.trendAssessment?.major,
+                fundamentalLevel = result.fundamentalHealth?.level,
+                positionPct = result.positionPct,
+                maxPositionPct = portfolio.maxPositionPct,
+                marketRegime = market.regime,
+                sectorRegime = Repo.sectorContexts[result.code]?.state?.regime,
+                previousBaseRatio = prior,
+            ),
+        )
+        return PositionAllocationDailyPolicy.suggestion(
+            code = result.code,
+            date = date,
+            quantity = result.quantity,
+            recommendation = recommendation,
+            priorBaseRatio = prior,
+        )
+    }
+
+    /**
      * 每天收盘后自动生成「持仓复盘」，**只缓存不弹窗**（与盘面总结同一约定：
      * 生成的文档不是可操作事件，不推送通知）。
      *
@@ -428,6 +522,14 @@ object HoldingAnalyzer {
                     priorityRiskConfirmed = confirmed,
                     priorityExitTriggered = confirmed && result.price < exitReference && result.price < result.ma20 * 0.995,
                 )
+            }
+
+            // 收盘复盘是每日建议的唯一刷新点：用当日收盘数据算好，次一交易日沿用。
+            // 手动在盘中重跑复盘时不改写已有建议，只给新持仓补建，避免建议一天内跳变。
+            if (TimeUtils.hour() >= 16) {
+                refreshDailyAllocationSuggestions(store, results, portfolio, market)
+            } else {
+                ensureInitialAllocationSuggestions(store, results, portfolio, market)
             }
 
             val text =
