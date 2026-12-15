@@ -1730,6 +1730,16 @@ class ScreenFragment : BaseFragment(R.layout.fragment_scroll) {
                     )
                 },
             )
+            // 买点成功率（2026-12-15）：最高两档按入档日收盘买入、T+1~T+3 结算，
+            // 数据每天收盘后落盘；这里只读本地记录，复盘时不再临时拉接口。
+            add(
+                cardActionButton(context, "买点成功率（最高两档）") {
+                    Dialogs.showBuyPointPerformance(
+                        requireActivity() as androidx.appcompat.app.AppCompatActivity,
+                        Repo.buyPointOutcomes.ifEmpty { store.buyPointOutcomes },
+                    )
+                },
+            )
             add(
                 cardActionButton(
                     context,

@@ -1,6 +1,8 @@
 package com.example.stockmonitor.ui
 
 import android.app.DatePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.text.Editable
 import android.text.InputType
@@ -17,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.example.stockmonitor.R
 import com.example.stockmonitor.analysis.AddLevel
 import com.example.stockmonitor.analysis.AddPositionStrategy
+import com.example.stockmonitor.analysis.BuyPointPerformanceReport
 import com.example.stockmonitor.analysis.CostReductionMarket
 import com.example.stockmonitor.analysis.CostReductionTrend
 import com.example.stockmonitor.analysis.PositionAllocationRecommendation
@@ -28,6 +31,7 @@ import com.example.stockmonitor.analysis.TimeUtils
 import com.example.stockmonitor.core.Position
 import com.example.stockmonitor.core.PositionAllocationConfig
 import com.example.stockmonitor.core.PositionAllocationMode
+import com.example.stockmonitor.core.BuyPointOutcome
 import com.example.stockmonitor.core.SinaClient
 import com.example.stockmonitor.core.Store
 import com.example.stockmonitor.core.TradeLotLedger
@@ -415,6 +419,39 @@ object Dialogs {
             .setTitle(title)
             .setView(content)
             .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    /**
+     * 买点成功率复盘（2026-12-15）：分档统计 + 明细，并支持复制 CSV。
+     *
+     * 数据来自设备本地每日收盘结算，不临时拉接口；口径写在正文开头，避免复盘时误读。
+     */
+    fun showBuyPointPerformance(activity: AppCompatActivity, outcomes: List<BuyPointOutcome>) {
+        val content =
+            BoundedScrollView(
+                activity,
+                (activity.resources.displayMetrics.heightPixels * 0.72f).toInt(),
+            ).apply {
+                setPadding(
+                    UiKit.dp(activity, 20),
+                    UiKit.dp(activity, 8),
+                    UiKit.dp(activity, 20),
+                    0,
+                )
+                addView(UiKit.body(activity, BuyPointPerformanceReport.text(outcomes, TimeUtils.todayText()), 12f))
+            }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("买点成功率")
+            .setView(content)
+            .setPositiveButton("复制CSV") { _, _ ->
+                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(
+                    ClipData.newPlainText("买点盈亏结算", BuyPointPerformanceReport.csv(outcomes)),
+                )
+                Toast.makeText(activity, "已复制 CSV", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
             .show()
     }
 

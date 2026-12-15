@@ -21,6 +21,7 @@ import com.example.stockmonitor.analysis.SwingPlan
 import com.example.stockmonitor.analysis.TechnicalCard
 import com.example.stockmonitor.analysis.TurnoverTracker
 import com.example.stockmonitor.core.BoardMember
+import com.example.stockmonitor.core.BuyPointOutcome
 import com.example.stockmonitor.core.ConceptBoards
 import com.example.stockmonitor.core.ConceptSummary
 import com.example.stockmonitor.core.FundFlow
@@ -99,6 +100,10 @@ object Repo {
 
     @Volatile
     var paperTrades: List<PaperTradeRecord> = emptyList()
+
+    /** 选股最高两档的买点盈亏结算；每日收盘后补齐 T+1~T+3，供成功率复盘。 */
+    @Volatile
+    var buyPointOutcomes: List<BuyPointOutcome> = emptyList()
     var screenStatus: String = "等待刷新"
     var screenStale: Boolean = false
     var screenStaleAt: String? = null
@@ -418,6 +423,7 @@ object Repo {
         fundFlowHistory = emptyMap()
         observationSnapshots = emptyList()
         paperTrades = emptyList()
+        buyPointOutcomes = emptyList()
         screenStale = false
         screenStaleAt = null
         screenIndicatorAt = null

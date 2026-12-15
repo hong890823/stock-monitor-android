@@ -57,6 +57,7 @@ import com.example.stockmonitor.analysis.FirstBoardReclaimTracker
 import com.example.stockmonitor.analysis.FirstBoardClockPolicy
 import com.example.stockmonitor.analysis.FirstBoardReclaimPolicy
 import com.example.stockmonitor.analysis.BuyPointFundFlowPolicy
+import com.example.stockmonitor.analysis.BuyPointOutcomeTracker
 import com.example.stockmonitor.analysis.MainForceConfidence
 import com.example.stockmonitor.analysis.MainForceDirectionPolicy
 import com.example.stockmonitor.analysis.MarketFundFlowPolicy
@@ -140,6 +141,7 @@ import com.example.stockmonitor.analysis.VolumePriceAnomalyTracker
 import com.example.stockmonitor.analysis.WatchlistBuyCandidatePool
 import com.example.stockmonitor.core.BoardMembershipPolicy
 import com.example.stockmonitor.core.BoardMember
+import com.example.stockmonitor.core.BuyPointOutcome
 import com.example.stockmonitor.core.BoardTagCache
 import com.example.stockmonitor.core.CachedScreen
 import com.example.stockmonitor.core.ConceptBoards
@@ -226,6 +228,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sina = SinaClient()
+
+    /** 买点盈亏结算每天只跑一次；日期戳先落，失败不每 15 秒重试。 */
+    private val buyPointSettlementBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     private val eastMoney = EastMoneyClient()
     private val eastMoneyLimits = EastMoneyLimitClient()
     private val eastMoneyFundFlow = EastMoneyFundFlowClient()
@@ -439,6 +444,7 @@ class MonitorService : Service() {
         Repo.observationSnapshots = store.observationSnapshots
         Repo.technicalTrendSnapshots = store.technicalTrendSnapshots
         Repo.paperTrades = store.paperTrades
+        Repo.buyPointOutcomes = store.buyPointOutcomes
         Repo.statusText = "正在加载行情…"
         restoreVolumeBaseline()
         restoreQuoteCache()
@@ -554,6 +560,7 @@ class MonitorService : Service() {
                     autoRefreshTodayHeadlines(calendar)
                     autoGenerateSummary(calendar)
                     autoDailyReview(calendar)
+                    autoSettleBuyPointOutcomes(calendar)
                     updateDisplay()
                     return
                 }
@@ -671,6 +678,7 @@ class MonitorService : Service() {
         autoRefreshTodayHeadlines(calendar)
         autoGenerateSummary(calendar)
         autoDailyReview(calendar)
+        autoSettleBuyPointOutcomes(calendar)
     }
 
     /**
@@ -5670,6 +5678,95 @@ class MonitorService : Service() {
     }
 
     /**
+     * 每天收盘后结算选股最高两档的买点盈亏（2026-12-15 用户口径）。
+     *
+     * 入档日收盘价买入，T+1~T+3 逐日收盘 + 3 日内最高/最低价，全部落设备本地。
+     * 与自动复盘共用 16 点调度：日期戳先落再跑，失败等下一交易日，不在 15 秒轮询里刷接口。
+     */
+    private fun autoSettleBuyPointOutcomes(calendar: Calendar = TimeUtils.nowCalendar()) {
+        if (TimeUtils.isWeekend(calendar)) return
+        if (TimeUtils.hour(calendar) < DAILY_REVIEW_HOUR) return
+        val today = TimeUtils.todayText()
+        if (store.lastBuyPointSettlementDate == today) return
+        // 服务刚启动 / 收盘首轮：观察池可能还没按今天行情复评完。此时判定「今日入档」
+        // 会把昨天的档位当成今天，所以先等下一轮；池子为空则没有今日入档可记。
+        // 只读内存里的 Repo（启动时已恢复），避免每 15 秒解码整份落盘池子。
+        val pool = Repo.observationPool
+        if (pool.isNotEmpty() && pool.none { it.lastEvaluatedDate == today }) return
+        if (!buyPointSettlementBusy.compareAndSet(false, true)) return
+        store.lastBuyPointSettlementDate = today
+        scope.launch {
+            try {
+                settleBuyPointOutcomes(today)
+            } catch (error: Exception) {
+                Log.w(TAG, "买点盈亏结算失败", error)
+            } finally {
+                buyPointSettlementBusy.set(false)
+            }
+        }
+    }
+
+    /**
+     * 结算主流程：一次性回填历史快照 → 记今日新入档 → 给所有未结算记录补齐 T+1~T+3。
+     *
+     * 日线按代码懒加载并缓存，避免同一只票在回填与结算之间重复请求。入档价与 T+n 都取
+     * 同一份前复权日线；盘后日线偶尔还没补上今天那根时，才用当日行情兜底。
+     */
+    private suspend fun settleBuyPointOutcomes(today: String) {
+        val pool = store.observationPool
+        val snapshots = store.observationSnapshots
+        val barsCache = HashMap<String, List<DayBar>>()
+        fun barsOf(code: String): List<DayBar> = barsCache.getOrPut(code) {
+            runCatching { sina.kline(code, BUY_POINT_SETTLE_BAR_LENGTH) }.getOrDefault(emptyList())
+        }
+        fun closeOf(code: String, date: String): Double? {
+            // 日线与后续 T+n 同源（前复权），优先用日线收盘；盘后日线偶尔还没补上
+            // 今天那根，再用当日行情兜底。同一源里算涨跌幅，避免复权口径混用。
+            barsOf(code).firstOrNull { it.date == date }
+                ?.close
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.let { return it }
+            if (date == today) {
+                return Repo.quotes[code]
+                    ?.takeIf { it.quoteDate == today }
+                    ?.price
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+            }
+            return null
+        }
+        val incoming = mutableListOf<BuyPointOutcome>()
+        if (!store.buyPointBackfillDone) {
+            BuyPointOutcomeTracker.backfillEntryEvents(snapshots, today).forEach { event ->
+                BuyPointOutcomeTracker.createOutcome(event, closeOf(event.code, event.date), today)
+                    ?.let { incoming.add(it) }
+            }
+            // 回填成功后才置位；中途进程被杀会在下一交易日重试。
+            store.buyPointBackfillDone = true
+        }
+        BuyPointOutcomeTracker.todayEntryEvents(pool, snapshots, today).forEach { event ->
+            BuyPointOutcomeTracker.createOutcome(event, closeOf(event.code, today), today)
+                ?.let { incoming.add(it) }
+        }
+        val merged = BuyPointOutcomeTracker.merge(store.buyPointOutcomes, incoming)
+        val settled = merged.map { outcome ->
+            if (outcome.settled) {
+                outcome
+            } else {
+                BuyPointOutcomeTracker.settle(
+                    outcome = outcome,
+                    bars = barsOf(outcome.code),
+                    today = today,
+                    todayClose = closeOf(outcome.code, today),
+                )
+            }
+        }
+        val finalRecords = BuyPointOutcomeTracker.merge(settled, emptyList())
+        store.buyPointOutcomes = finalRecords
+        Repo.buyPointOutcomes = finalRecords
+        Repo.notifyChanged()
+    }
+
+    /**
      * 基本面健康判断按需补拉：只对浮亏超 [HEALTH_WATCH_PNL_PCT] 或已跌破支撑的持仓，
      * 且**有新鲜缓存就用缓存**（含工具页 / AI 工具写入的，见 [FundamentalHealthPolicy.CACHE_TTL_MS]，
      * 基本面半个月内基本不变）。基本面是 6~10 个接口合成的 F10 数据，不能进 15 秒行情
@@ -6214,8 +6311,11 @@ class MonitorService : Service() {
         const val ACTION_NEWS = "com.example.stockmonitor.action.NEWS"
         const val ACTION_PORTFOLIO = "com.example.stockmonitor.action.PORTFOLIO"
 
-        /** 复盘的自动档：每天这个点（含）之后生成一次。15:05 数据可能未定，16 点更稳。 */
+        /** 复盘自动档：每天这个点（含）之后生成一次。15:05 数据可能未定，16 点更稳。 */
         const val DAILY_REVIEW_HOUR = 16
+
+        /** 买点结算回填/补齐用的日线根数：覆盖快照保留的 30 个交易日 + 3 日跟踪。 */
+        private const val BUY_POINT_SETTLE_BAR_LENGTH = 60
 
         /** 手动触发持仓分析时用的槽位标记，不参与盘中槽位去重。 */
         private const val MANUAL_SLOT = "manual"

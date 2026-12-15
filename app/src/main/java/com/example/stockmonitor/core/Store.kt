@@ -321,6 +321,26 @@ class Store(
         get() = PaperTradeJson.decode(prefs.getString(KEY_PAPER_TRADES, null))
         set(value) = prefs.edit().putString(KEY_PAPER_TRADES, PaperTradeJson.encode(value)).apply()
 
+    /**
+     * 选股最高两档的买点盈亏结算（2026-12-15）：入档日收盘买入，T+1~T+3 逐日收盘 +
+     * 3 日内最高/最低价。每日收盘后由监控服务补齐，供买点成功率复盘。
+     */
+    var buyPointOutcomes: List<BuyPointOutcome>
+        get() = BuyPointOutcomeJson.decode(prefs.getString(KEY_BUY_POINT_OUTCOMES, null))
+        set(value) = prefs.edit()
+            .putString(KEY_BUY_POINT_OUTCOMES, BuyPointOutcomeJson.encode(value))
+            .apply()
+
+    /** 买点结算的每日调度日期戳；先落再跑，失败不每 15 秒重试。 */
+    var lastBuyPointSettlementDate: String?
+        get() = prefs.getString(KEY_BUY_POINT_SETTLEMENT_DATE, null)
+        set(value) = prefs.edit().putString(KEY_BUY_POINT_SETTLEMENT_DATE, value).apply()
+
+    /** 历史快照回填只做一次；完成后置位，避免每天重复拉日线。 */
+    var buyPointBackfillDone: Boolean
+        get() = prefs.getBoolean(KEY_BUY_POINT_BACKFILL_DONE, false)
+        set(value) = prefs.edit().putBoolean(KEY_BUY_POINT_BACKFILL_DONE, value).apply()
+
     var lastSummaryText: String?
         get() = prefs.getString(KEY_SUMMARY_TEXT, null)
         set(value) = prefs.edit().putString(KEY_SUMMARY_TEXT, value).apply()
@@ -860,6 +880,9 @@ class Store(
         private const val KEY_OBSERVATION_SNAPSHOTS = "observation_snapshots"
         private const val KEY_TECHNICAL_TREND_SNAPSHOTS = "technical_trend_snapshots"
         private const val KEY_PAPER_TRADES = "paper_trades"
+        private const val KEY_BUY_POINT_OUTCOMES = "buy_point_outcomes"
+        private const val KEY_BUY_POINT_SETTLEMENT_DATE = "buy_point_settlement_date"
+        private const val KEY_BUY_POINT_BACKFILL_DONE = "buy_point_backfill_done"
         private const val KEY_SUMMARY_TEXT = "summary_text"
         private const val KEY_SUMMARY_GENERATED_AT = "summary_generated_at"
         private const val KEY_SUMMARY_DATE = "summary_date"

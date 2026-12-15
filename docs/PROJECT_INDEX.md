@@ -1,6 +1,6 @@
 # AI 项目导航索引
 
-更新时间：2026-11-24
+更新时间：2026-12-15
 
 这份文档是给 Codex、其他代码 AI 和维护者使用的项目地图。它只负责回答“应该先看哪里”，不复制完整实现。最终行为以当前源码和测试为准。
 
@@ -207,9 +207,13 @@ MonitorService.runPortfolioAnalysis
 - `analysis/FirstBoardReclaimTracker.kt`、`FirstBoardReclaimPolicy.kt`：首板承接转强的形态与窗口判定。
 - `core/FirstBoardReclaimObservation.kt`：选股页「🔥 涨停晋级观察」卡片的记录落盘、去重和 14 天保留期；命中只记录、不推送通知。
 - `analysis/WatchlistBuyCandidatePool.kt`：自选股买入候选池。
-- `ui/ScreenFragment.kt`：候选分组、排序和列表展示。
+- `analysis/BuyPointOutcomeTracker.kt`：选股最高两档（买点已确认 / 买点待确认）的入档识别、回填与 T+1~T+3 结算。
+- `analysis/BuyPointPerformanceReport.kt`：买点成功率的按档统计文本与 CSV（复盘弹窗使用）。
+- `core/BuyPointOutcome.kt`、`core/BuyPointOutcomeJson.kt`：买点盈亏结算记录模型与本地落盘格式。
+- `ui/ScreenFragment.kt`：候选分组、排序和列表展示；说明卡内「买点成功率（最高两档）」入口。
 
 观察池状态、买点提醒和 UI 分组是三层逻辑，修改其中一层时不要默认另外两层会自动同步。
+最高两档买点盈亏的口径、调度与落盘见 [买点盈亏结算](2026-12-15-buy-point-outcome-tracking.md)。
 
 ### 技术、市场和板块环境
 
@@ -288,6 +292,7 @@ ToolsFragment
 - `core/AnalysisReportCache.kt`：分析报告缓存。
 - `core/PortfolioSnapshot.kt`、`ScreenResultJson.kt`：持仓/选股结果快照。
 - `core/ObservationPoolJson.kt`、`ObservationSnapshotJson.kt`：观察池状态和历史快照。
+- `core/BuyPointOutcomeJson.kt`、`Store.buyPointOutcomes`：买点盈亏结算记录（每日收盘补齐）。
 - `core/DailyAdviceJson.kt`：同日建议计划和通知事务状态。
 - `core/QuoteCache.kt`、`FundFlowHistoryJson.kt`、`TechnicalTrendSnapshotJson.kt`：行情、资金流和技术快照缓存。
 
@@ -299,6 +304,7 @@ ToolsFragment
 | --- | --- | --- |
 | 市场摘要、指数、板块、涨跌停、新闻 | `MarketFragment` | `Repo.marketState`、板块状态、新闻和涨跌停缓存 |
 | 自选股/选股列表 | `ScreenFragment` | `Repo.screenResults`、观察池和自选股候选 |
+| 买点成功率复盘 | `ScreenFragment`（说明卡）→ `Dialogs.showBuyPointPerformance` | `Repo.buyPointOutcomes`、`Store.buyPointOutcomes`、`BuyPointPerformanceReport` |
 | 持仓卡片和今日要点 | `PortfolioBriefCard`、`PortfolioFragment` | `Repo.portfolioResults`、`Repo.portfolioSwing`、`Repo.marketState` |
 | 持仓长报告/复盘 | `ReportActivity`、`DailyReview` | `PortfolioAnalysis`、`DailyReview`、报告缓存 |
 | 底仓/滚动仓/风险观察仓 | `PortfolioFragment`、`Dialogs` | `PositionAllocationPolicy`、`Store.positionAllocations` |
@@ -322,6 +328,7 @@ ToolsFragment
 | 持仓一直显示持有观察 | `PortfolioAnalysis.kt` | `HoldingExitPolicy.kt`、`PortfolioPriorityPolicy.kt` |
 | 买入提醒没有推送 | `ObservationBuyAlert.kt` | `ObservationPool.kt`、`Notifier.kt`、`StockAlertScope.kt` |
 | 观察池没有晋级 | `ObservationPool.kt` | `ObservationEligibility.kt`、`ObservationEntryPolicy.kt`、市场环境策略 |
+| 买点成功率样本或结算口径不对 | `BuyPointOutcomeTracker.kt` | `MonitorService.settleBuyPointOutcomes`、`BuyPointPerformanceReport.kt`、`Store.kt` |
 | 选股结果不对 | `IndicatorScreener.kt` | `StockAnalysis.kt`、`ScreenResultJson.kt`、`ScreenFragment.kt` |
 | 技术评分或趋势不对 | `TechnicalSummary.kt` | `Indicators.kt`、`TechnicalAssessmentPolicy.kt`、`TechnicalTrendSnapshotPolicy.kt` |
 | 个股强但整体建议变弱 | `EnvContext.kt` | `MarketRegime.kt`、`SectorContext.kt`、`MarketRiskContext.kt` |
@@ -345,6 +352,7 @@ ToolsFragment
 - 同日建议连续性：`analysis/DailyAdvicePolicyTest.kt`、`core/DailyAdviceJsonTest.kt`。
 - 持仓退出、深套和 T+1：`HoldingExitPolicyTest.kt`、`HoldingTContextTest.kt`、`DayPnlTest.kt`。
 - 观察池和买点提醒：`ObservationPoolTest.kt`、`ObservationEligibilityTest.kt`、`ObservationBuyAlertTest.kt`。
+- 买点盈亏结算与成功率：`BuyPointOutcomeTrackerTest.kt`。
 - 市场、板块和环境：搜索 `Market*Test.kt`、`Sector*Test.kt`、`TrendAssessmentPolicyTest.kt`。
 - UI 展示：搜索 `*UiTest.kt`，并检查对应 Fragment 的状态映射。
 - AI：`AiAnalysisTest.kt`、与工具执行器或报告解析相关的测试。
